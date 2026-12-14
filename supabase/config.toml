@@ -1,0 +1,29 @@
+project_id = "kasa"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public"]
+extra_search_path = ["public"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 15
+
+[studio]
+enabled = true
+port = 54323
+
+[auth]
+enabled = true
+site_url = "kasa://auth-callback"
+additional_redirect_urls = ["exp://127.0.0.1:8081", "kasa://"]
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false
+
+[functions.telegram-webhook]
+verify_jwt = false
