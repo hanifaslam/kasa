@@ -214,7 +214,7 @@ export default function SettingsScreen() {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingBottom: 60 }}
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 40, 64) }}
         className="flex-1 px-4 pt-4"
       >
         {/* Account & Cloud Sync Card */}

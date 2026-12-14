@@ -6,7 +6,9 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  StyleSheet,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 import { cn } from '@/lib/utils';
 import { Text } from '@/components/ui/text';
@@ -29,7 +31,11 @@ export function Sheet({
   children,
   className,
 }: SheetProps) {
+  const insets = useSafeAreaInsets();
+
   if (!visible) return null;
+
+  const bottomPadding = Math.max(insets.bottom + 24, 32);
 
   return (
     <Modal
@@ -38,15 +44,16 @@ export function Sheet({
       animationType="slide"
       onRequestClose={onClose}
       statusBarTranslucent
+      navigationBarTranslucent
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         className="flex-1 justify-end bg-black/75"
       >
-        <Pressable className="flex-1" onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         <View
           className={cn(
-            'max-h-[88%] rounded-t-2xl border-t border-border bg-[#141416] px-5 pb-8 pt-3',
+            'max-h-[88%] rounded-t-2xl border-t border-border bg-[#141416] px-5 pt-3',
             className
           )}
         >
@@ -79,6 +86,7 @@ export function Sheet({
           <ScrollView
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingBottom: bottomPadding }}
           >
             {children}
           </ScrollView>

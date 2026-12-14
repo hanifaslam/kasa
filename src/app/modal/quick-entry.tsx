@@ -573,7 +573,7 @@ export default function QuickEntryModal() {
         styles.root,
         {
           paddingTop: Math.max(insets.top, 12),
-          paddingBottom: Math.max(insets.bottom, 12),
+          paddingBottom: Math.max(insets.bottom + 14, 18),
         },
       ]}
     >
