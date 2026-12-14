@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Alert, Pressable, ScrollView, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ChevronLeft,
@@ -33,6 +33,7 @@ import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { CategoryIcon } from '@/components/ui/category-icon';
 import { Sheet } from '@/components/ui/sheet';
+import { toast } from '@/components/ui/toast';
 import { CashflowChart } from '@/components/finance/cashflow-chart';
 
 function getMonthDateBounds(monthKey: string): { start: string; end: string } {
@@ -113,13 +114,13 @@ export default function AnalyticsScreen() {
               endDate,
             });
       setExportSheetOpen(false);
-      Alert.alert(
-        'Export Berhasil',
-        `${res.count} transaksi (${startDate} s/d ${endDate}) berhasil diekspor ke ${format.toUpperCase()}.`
+      toast.success(
+        `Export ${format.toUpperCase()} selesai`,
+        `${res.count} transaksi (${startDate} s/d ${endDate})`
       );
     } catch (err) {
-      Alert.alert(
-        'Export Gagal',
+      toast.error(
+        'Export gagal',
         err instanceof Error ? err.message : 'Terjadi kesalahan saat ekspor.'
       );
     } finally {

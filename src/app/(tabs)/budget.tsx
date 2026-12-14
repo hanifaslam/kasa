@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Alert, Pressable, ScrollView, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Plus,
@@ -34,6 +34,8 @@ import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Sheet } from '@/components/ui/sheet';
+import { Dialog } from '@/components/ui/dialog';
+import { toast } from '@/components/ui/toast';
 import { CategoryIcon } from '@/components/ui/category-icon';
 
 const DEBT_BILL_TYPES: { value: DebtBillType; label: string }[] = [
@@ -91,6 +93,13 @@ export default function BudgetScreen() {
   const [billDueDate, setBillDueDate] = React.useState('');
   const [billFilter, setBillFilter] = React.useState<'ALL' | DebtBillType>('ALL');
 
+  // Unified dark confirmation dialog for deletes
+  const [pendingDelete, setPendingDelete] = React.useState<{
+    title: string;
+    description: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+
   const expenseCategories = React.useMemo(
     () => categories.filter((c) => c.type === 'EXPENSE'),
     [categories]
@@ -128,7 +137,7 @@ export default function BudgetScreen() {
   const handleSaveBudget = async () => {
     const limit = parseNumberInput(budgetLimit);
     if (!budgetCatId || limit <= 0) {
-      Alert.alert('Input belum lengkap', 'Pilih kategori dan masukkan limit > 0.');
+      toast.info('Input belum lengkap', 'Pilih kategori dan masukkan limit > Rp0.');
       return;
     }
     await upsertBudget({
@@ -137,16 +146,18 @@ export default function BudgetScreen() {
       month: selectedMonth,
     });
     setBudgetSheetOpen(false);
+    toast.success('Limit budget tersimpan', formatIDR(limit));
   };
 
   const handleSaveGoal = async () => {
     const target = parseNumberInput(goalTarget);
     if (!goalName.trim() || target <= 0) {
-      Alert.alert('Input belum lengkap', 'Isi nama target dan nominal target.');
+      toast.info('Input belum lengkap', 'Isi nama target dan nominal target.');
       return;
     }
+    const createdName = goalName.trim();
     await addSavingGoal({
-      name: goalName,
+      name: createdName,
       target_amount: target,
       deadline: goalDeadline.trim() || null,
     });
@@ -154,15 +165,17 @@ export default function BudgetScreen() {
     setGoalTarget('');
     setGoalDeadline('');
     setGoalSheetOpen(false);
+    toast.success('Target tabungan dibuat', `${createdName} • ${formatIDR(target)}`);
   };
 
   const handleContributeGoal = async () => {
     if (!depositGoal) return;
     const amt = parseNumberInput(depositAmount);
     if (amt <= 0) {
-      Alert.alert('Nominal setoran harus lebih dari Rp0');
+      toast.info('Nominal kosong', 'Masukkan nominal setoran lebih dari Rp0.');
       return;
     }
+    const goalTitle = depositGoal.name;
     await contributeSavingGoal({
       goal_id: depositGoal.id,
       amount: amt,
@@ -171,12 +184,13 @@ export default function BudgetScreen() {
     setDepositAmount('');
     setDepositNote('');
     setDepositGoal(null);
+    toast.success('Setoran tercatat', `+${formatIDR(amt)} ke ${goalTitle}`);
   };
 
   const handleSaveDebtOrBill = async () => {
     const amt = parseNumberInput(billAmount);
     if (!billTitle.trim() || amt <= 0) {
-      Alert.alert('Input belum lengkap', 'Isi nama dan nominal.');
+      toast.info('Input belum lengkap', 'Isi nama dan nominal terlebih dahulu.');
       return;
     }
     let notificationId: string | null = null;
@@ -187,9 +201,10 @@ export default function BudgetScreen() {
         dueDateISO: billDueDate.trim(),
       });
     }
+    const savedTitle = billTitle.trim();
     await addDebtOrBill({
       type: billType,
-      title: billTitle,
+      title: savedTitle,
       amount: amt,
       due_date: billDueDate.trim() || null,
       notification_id: notificationId,
@@ -198,6 +213,7 @@ export default function BudgetScreen() {
     setBillAmount('');
     setBillDueDate('');
     setBillSheetOpen(false);
+    toast.success('Catatan tersimpan', `${savedTitle} • ${formatIDR(amt)}`);
   };
 
   return (
@@ -355,18 +371,14 @@ export default function BudgetScreen() {
 
                       <Pressable
                         onPress={() =>
-                          Alert.alert(
-                            'Hapus limit budget?',
-                            `Limit untuk ${item.category?.name ?? 'kategori ini'} akan dihapus.`,
-                            [
-                              { text: 'Batal', style: 'cancel' },
-                              {
-                                text: 'Hapus',
-                                style: 'destructive',
-                                onPress: () => deleteBudget(item.budget.id),
-                              },
-                            ]
-                          )
+                          setPendingDelete({
+                            title: 'Hapus limit budget?',
+                            description: `Limit untuk ${item.category?.name ?? 'kategori ini'} akan dihapus.`,
+                            onConfirm: async () => {
+                              await deleteBudget(item.budget.id);
+                              toast.success('Limit budget dihapus');
+                            },
+                          })
                         }
                         hitSlop={10}
                       >
@@ -461,18 +473,14 @@ export default function BudgetScreen() {
                           </Button>
                           <Pressable
                             onPress={() =>
-                              Alert.alert(
-                                'Hapus target tabungan?',
-                                `Target "${goal.name}" beserta riwayat setorannya akan dihapus.`,
-                                [
-                                  { text: 'Batal', style: 'cancel' },
-                                  {
-                                    text: 'Hapus',
-                                    style: 'destructive',
-                                    onPress: () => deleteSavingGoal(goal.id),
-                                  },
-                                ]
-                              )
+                              setPendingDelete({
+                                title: 'Hapus target tabungan?',
+                                description: `Target "${goal.name}" beserta riwayat setorannya akan dihapus.`,
+                                onConfirm: async () => {
+                                  await deleteSavingGoal(goal.id);
+                                  toast.success('Target tabungan dihapus');
+                                },
+                              })
                             }
                             hitSlop={10}
                           >
@@ -651,23 +659,15 @@ export default function BudgetScreen() {
                         </Text>
                         <Pressable
                           onPress={() =>
-                            Alert.alert(
-                              'Hapus catatan ini?',
-                              `"${item.title}" akan dihapus dari daftar.`,
-                              [
-                                { text: 'Batal', style: 'cancel' },
-                                {
-                                  text: 'Hapus',
-                                  style: 'destructive',
-                                  onPress: async () => {
-                                    await cancelBillReminder(
-                                      item.notification_id
-                                    );
-                                    await deleteDebtOrBill(item.id);
-                                  },
-                                },
-                              ]
-                            )
+                            setPendingDelete({
+                              title: 'Hapus catatan ini?',
+                              description: `"${item.title}" akan dihapus dari daftar.`,
+                              onConfirm: async () => {
+                                await cancelBillReminder(item.notification_id);
+                                await deleteDebtOrBill(item.id);
+                                toast.success('Catatan dihapus');
+                              },
+                            })
                           }
                           hitSlop={10}
                         >
@@ -865,6 +865,41 @@ export default function BudgetScreen() {
           </Button>
         </View>
       </Sheet>
+
+      {/* Dark Monochrome Delete Confirmation Dialog */}
+      <Dialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+        tone="destructive"
+        title={pendingDelete?.title ?? ''}
+        description={pendingDelete?.description}
+        footer={
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="flex-1"
+              onPress={() => setPendingDelete(null)}
+            >
+              <Text>Batal</Text>
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              className="flex-1"
+              onPress={async () => {
+                const action = pendingDelete?.onConfirm;
+                setPendingDelete(null);
+                if (action) await action();
+              }}
+            >
+              <Text>Hapus</Text>
+            </Button>
+          </>
+        }
+      />
     </View>
   );
 }

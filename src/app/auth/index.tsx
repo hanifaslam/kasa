@@ -17,6 +17,7 @@ import { THEME } from '@/lib/theme';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
 import { Input, PasswordInput, type TextInputRef } from '@/components/ui/input';
+import { KasaLogoMark } from '@/components/ui/kasa-logo';
 
 type ScreenStep = 'welcome' | 'signin' | 'signup';
 
@@ -164,11 +165,13 @@ export default function AuthScreen() {
         }
       }
     } catch (err) {
-      setBannerError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Gagal terhubung. Periksa email, password, dan koneksi internet.'
-      );
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as { message: unknown }).message)
+            : 'Gagal terhubung. Periksa email, password, dan koneksi internet.';
+      setBannerError(msg);
     } finally {
       setLoading(false);
     }
@@ -185,10 +188,8 @@ export default function AuthScreen() {
       >
         {/* Minimalist Brand Header */}
         <View>
-          <View className="h-12 w-12 items-center justify-center rounded-2xl border border-border bg-card">
-            <Text className="text-xl font-bold tracking-tighter text-foreground">
-              K.
-            </Text>
+          <View className="h-14 w-14 items-center justify-center rounded-2xl border border-border bg-card">
+            <KasaLogoMark size={36} />
           </View>
 
           <Text className="mt-8 text-3xl font-bold tracking-tight text-foreground">

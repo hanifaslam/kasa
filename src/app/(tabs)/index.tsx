@@ -182,7 +182,7 @@ export default function HomeScreen() {
                 delayPressIn={0}
                 onPress={() =>
                   router.push({
-                    pathname: '/auth/index',
+                    pathname: '/auth',
                     params: { mode: 'signin', from: 'settings' },
                   })
                 }
@@ -506,6 +506,7 @@ export default function HomeScreen() {
       <Dialog
         open={confirmDeleteOpen}
         onOpenChange={setConfirmDeleteOpen}
+        tone="destructive"
         title="Hapus transaksi ini?"
         description="Saldo dompet terkait akan otomatis dikembalikan seperti semula."
         footer={
@@ -513,6 +514,7 @@ export default function HomeScreen() {
             <Button
               size="sm"
               variant="secondary"
+              className="flex-1"
               onPress={() => setConfirmDeleteOpen(false)}
             >
               <Text>Batal</Text>
@@ -520,6 +522,7 @@ export default function HomeScreen() {
             <Button
               size="sm"
               variant="destructive"
+              className="flex-1"
               onPress={handleConfirmDelete}
             >
               <Text>Hapus</Text>

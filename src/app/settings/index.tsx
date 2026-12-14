@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Alert, Pressable, ScrollView, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -40,6 +40,7 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Sheet } from '@/components/ui/sheet';
 import { Dialog } from '@/components/ui/dialog';
+import { toast } from '@/components/ui/toast';
 import {
   CategoryIcon,
   ICON_OPTIONS,
@@ -96,7 +97,7 @@ export default function SettingsScreen() {
 
   const handleOpenAuth = (mode: 'signin' | 'signup') => {
     router.push({
-      pathname: '/auth/index',
+      pathname: '/auth',
       params: { mode, from: 'settings' },
     });
   };
@@ -109,9 +110,9 @@ export default function SettingsScreen() {
 
   const handleManualSync = async () => {
     if (!cloudConfigured) {
-      Alert.alert(
-        'Cloud Belum Aktif',
-        'Hubungkan kredensial Supabase di .env untuk menyinkronkan ke cloud.'
+      toast.info(
+        'Cloud belum aktif',
+        'Isi kredensial Supabase di .env untuk menyinkronkan ke cloud.'
       );
       return;
     }
@@ -125,15 +126,18 @@ export default function SettingsScreen() {
       const report = await supabaseSyncAdapter.sync(user.id);
       setLastSyncedAt(report.syncedAt);
       await hydrate();
-      Alert.alert(
-        'Sinkronisasi Selesai',
-        `Terkirim: ${report.pushedTransactions} transaksi, ${report.pushedWallets} dompet.\nMasuk: ${report.pulledTransactions} transaksi (${report.pulledTelegramTx} dari Telegram).`
+      toast.success(
+        'Sinkronisasi selesai',
+        `Terkirim ${report.pushedTransactions} transaksi & ${report.pushedWallets} dompet • Masuk ${report.pulledTransactions} transaksi`
       );
     } catch (err) {
-      Alert.alert(
-        'Gagal Sinkronisasi',
-        err instanceof Error ? err.message : 'Cek koneksi internet Anda.'
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as { message: unknown }).message)
+            : 'Cek koneksi internet Anda.';
+      toast.error('Gagal sinkronisasi', msg);
     } finally {
       setSyncing(false);
     }
@@ -161,6 +165,7 @@ export default function SettingsScreen() {
   const handleSaveGeminiKey = () => {
     setGeminiApiKey(keyInput.trim());
     setKeySavedNotice(true);
+    toast.success('API Key tersimpan', 'Konfigurasi Gemini diperbarui.');
     setTimeout(() => setKeySavedNotice(false), 2500);
   };
 
@@ -181,13 +186,13 @@ export default function SettingsScreen() {
               categories,
               filter
             );
-      Alert.alert(
-        'Backup Lokal Berhasil',
-        `${res.count} total transaksi diekspor ke ${fmt.toUpperCase()}.`
+      toast.success(
+        `Backup ${fmt.toUpperCase()} selesai`,
+        `${res.count} transaksi berhasil diekspor dari perangkat.`
       );
     } catch (err) {
-      Alert.alert(
-        'Gagal Ekspor',
+      toast.error(
+        'Gagal mengekspor data',
         err instanceof Error ? err.message : 'Terjadi kesalahan.'
       );
     }
@@ -469,6 +474,7 @@ export default function SettingsScreen() {
       <Dialog
         open={confirmSignOut}
         onOpenChange={setConfirmSignOut}
+        tone="destructive"
         title="Keluar dari akun cloud?"
         description="Data yang sudah tercatat tetap tersimpan aman secara lokal di perangkat ini."
         footer={
@@ -476,6 +482,7 @@ export default function SettingsScreen() {
             <Button
               size="sm"
               variant="secondary"
+              className="flex-1"
               onPress={() => setConfirmSignOut(false)}
             >
               <Text>Batal</Text>
@@ -483,6 +490,7 @@ export default function SettingsScreen() {
             <Button
               size="sm"
               variant="destructive"
+              className="flex-1"
               onPress={handleConfirmSignOut}
             >
               <Text>Keluar</Text>

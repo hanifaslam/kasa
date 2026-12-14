@@ -1,7 +1,6 @@
 import * as React from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -32,6 +31,7 @@ import type {
 import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import {
+  formatIDR,
   formatNumberInput,
   parseNumberInput,
   formatDateOnly,
@@ -47,6 +47,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { CategoryIcon } from '@/components/ui/category-icon';
 import { Numpad } from '@/components/finance/numpad';
+import { toast } from '@/components/ui/toast';
 
 const TYPES: { value: TransactionType; label: string }[] = [
   { value: 'EXPENSE', label: 'Keluar' },
@@ -428,8 +429,8 @@ export default function QuickEntryModal() {
       );
       setInputMode('manual');
     } catch (err) {
-      Alert.alert(
-        'Gagal Parsing',
+      toast.error(
+        'Gagal memproses teks',
         err instanceof Error
           ? err.message
           : 'Coba format lain seperti "kopi 22rb qris"'
@@ -446,8 +447,8 @@ export default function QuickEntryModal() {
         : await ImagePicker.requestMediaLibraryPermissionsAsync();
 
       if (!permission.granted) {
-        Alert.alert(
-          'Izin Diperlukan',
+        toast.info(
+          'Izin diperlukan',
           'Berikan akses kamera atau galeri untuk memindai struk.'
         );
         return;
@@ -487,9 +488,9 @@ export default function QuickEntryModal() {
       setSmartHint('Struk terbaca via OCR. Verifikasi nominal & simpan.');
       setInputMode('manual');
     } catch (err) {
-      Alert.alert(
-        'OCR Struk',
-        err instanceof Error ? err.message : 'Gagal membaca struk.'
+      toast.error(
+        'Gagal membaca struk',
+        err instanceof Error ? err.message : 'Coba foto struk lebih jelas.'
       );
     } finally {
       setParsingSmart(false);
@@ -499,16 +500,16 @@ export default function QuickEntryModal() {
   const handleSave = React.useCallback(async () => {
     const numericAmount = parseNumberInput(amountController.getValue());
     if (numericAmount <= 0) {
-      Alert.alert('Nominal kosong', 'Masukkan nominal lebih dari Rp0.');
+      toast.info('Nominal kosong', 'Masukkan nominal lebih dari Rp0.');
       return;
     }
     if (!walletId) {
-      Alert.alert('Dompet belum dipilih', 'Pilih dompet terlebih dahulu.');
+      toast.info('Dompet belum dipilih', 'Pilih dompet terlebih dahulu.');
       return;
     }
     if (txType === 'TRANSFER') {
       if (!effectiveToWalletId || effectiveToWalletId === walletId) {
-        Alert.alert(
+        toast.error(
           'Dompet tujuan tidak valid',
           'Pilih dompet tujuan yang berbeda dari dompet asal.'
         );
@@ -531,6 +532,14 @@ export default function QuickEntryModal() {
 
       setLastWalletId(walletId);
       router.back();
+      toast.success(
+        txType === 'INCOME'
+          ? 'Pemasukan tercatat'
+          : txType === 'TRANSFER'
+            ? 'Transfer tercatat'
+            : 'Pengeluaran tercatat',
+        formatIDR(numericAmount)
+      );
 
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
@@ -538,8 +547,8 @@ export default function QuickEntryModal() {
         );
       }
     } catch (err) {
-      Alert.alert(
-        'Gagal Menyimpan',
+      toast.error(
+        'Gagal menyimpan',
         err instanceof Error ? err.message : 'Terjadi kesalahan.'
       );
     } finally {

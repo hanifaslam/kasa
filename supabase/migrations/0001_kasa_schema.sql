@@ -7,11 +7,13 @@
 
 create table if not exists public.users (
   id uuid primary key,
-  email text unique,
+  email text,
   display_name text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+create index if not exists idx_users_email on public.users(email);
 
 create table if not exists public.wallets (
   id uuid primary key,

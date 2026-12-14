@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Alert, Pressable, ScrollView, TouchableOpacity, View } from 'react-native';
+import { Pressable, ScrollView, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Plus,
@@ -22,6 +22,7 @@ import { CurrencyInput, Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { Sheet } from '@/components/ui/sheet';
 import { Dialog } from '@/components/ui/dialog';
+import { toast } from '@/components/ui/toast';
 import { TransactionRow } from '@/components/finance/transaction-row';
 
 const WALLET_TYPES: { value: WalletType; label: string }[] = [
@@ -127,14 +128,15 @@ export default function WalletsScreen() {
     const ok = await deleteWallet(editingWallet.id);
     setConfirmDeleteOpen(false);
     if (!ok) {
-      Alert.alert(
+      toast.error(
         'Dompet tidak bisa dihapus',
-        'Dompet masih memiliki riwayat transaksi atau merupakan satu-satunya dompet aktif.'
+        'Masih ada mutasi terkait atau merupakan satu-satunya dompet aktif.'
       );
       return;
     }
     setFormVisible(false);
     setSelectedWallet(null);
+    toast.success('Dompet dihapus', `"${editingWallet.name}" berhasil dihapus.`);
   };
 
   return (
@@ -306,6 +308,7 @@ export default function WalletsScreen() {
       <Dialog
         open={confirmDeleteOpen}
         onOpenChange={setConfirmDeleteOpen}
+        tone="destructive"
         title={`Hapus dompet "${editingWallet?.name ?? ''}"?`}
         description="Dompet hanya bisa dihapus jika belum memiliki riwayat transaksi."
         footer={
@@ -313,6 +316,7 @@ export default function WalletsScreen() {
             <Button
               size="sm"
               variant="secondary"
+              className="flex-1"
               onPress={() => setConfirmDeleteOpen(false)}
             >
               <Text>Batal</Text>
@@ -320,6 +324,7 @@ export default function WalletsScreen() {
             <Button
               size="sm"
               variant="destructive"
+              className="flex-1"
               onPress={handleConfirmDelete}
             >
               <Text>Hapus</Text>

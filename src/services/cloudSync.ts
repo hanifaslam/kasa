@@ -63,6 +63,27 @@ function requireClient(): SupabaseClient {
   return client;
 }
 
+function formatSupabaseError(
+  step: string,
+  error: { message?: string; code?: string; details?: string } | null
+): Error {
+  const parts = [
+    error?.message || 'Unknown database error',
+    error?.code ? `(${error.code})` : '',
+    error?.details ? `— ${error.details}` : '',
+  ].filter(Boolean);
+  return new Error(`[${step}] ${parts.join(' ')}`);
+}
+
+function toValidDateOnly(value?: string | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString().slice(0, 10);
+}
+
 /**
  * Offline-First Two-Way Cloud Sync (Supabase Adapter):
  * 1. Ensures portable `public.users` row exists for the authenticated user.
@@ -72,6 +93,22 @@ function requireClient(): SupabaseClient {
  */
 export async function syncWithCloud(userId: string): Promise<SyncReport> {
   const client = requireClient();
+
+  // --- STEP 0: ENSURE PORTABLE public.users PROFILE EXISTS ---
+  const { data: authData } = await client.auth.getUser();
+  const userEmail = authData.user?.email ?? null;
+  const { error: userUpsertError } = await client.from('users').upsert(
+    {
+      id: userId,
+      email: userEmail,
+      display_name: userEmail ? userEmail.split('@')[0] : 'User',
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+  if (userUpsertError) {
+    throw formatSupabaseError('users', userUpsertError);
+  }
 
   // --- STEP 1: PUSH UNSYNCED LOCAL ROWS (FK-safe order) ---
   const unsyncedWallets = await db
@@ -90,7 +127,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         updated_at: w.updated_at,
       }))
     );
-    if (error) throw error;
+    if (error) throw formatSupabaseError('wallets', error);
     for (const w of unsyncedWallets) {
       await db.update(wallets).set({ is_synced: 1 }).where(eq(wallets.id, w.id));
     }
@@ -112,7 +149,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         updated_at: c.updated_at,
       }))
     );
-    if (error) throw error;
+    if (error) throw formatSupabaseError('categories', error);
     for (const c of unsyncedCats) {
       await db
         .update(categories)
@@ -142,7 +179,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         updated_at: t.updated_at,
       }))
     );
-    if (error) throw error;
+    if (error) throw formatSupabaseError('transactions', error);
     for (const t of unsyncedTx) {
       await db
         .update(transactions)
@@ -167,7 +204,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
       })),
       { onConflict: 'user_id,category_id,month' }
     );
-    if (error) throw error;
+    if (error) throw formatSupabaseError('budgets', error);
     for (const b of unsyncedBudgets) {
       await db.update(budgets).set({ is_synced: 1 }).where(eq(budgets.id, b.id));
     }
@@ -185,11 +222,11 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         name: g.name,
         target_amount: g.target_amount,
         current_amount: g.current_amount,
-        deadline: g.deadline || null,
+        deadline: toValidDateOnly(g.deadline),
         updated_at: g.updated_at,
       }))
     );
-    if (error) throw error;
+    if (error) throw formatSupabaseError('saving_goals', error);
     for (const g of unsyncedGoals) {
       await db
         .update(savingGoals)
@@ -214,7 +251,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         updated_at: c.updated_at,
       }))
     );
-    if (error) throw error;
+    if (error) throw formatSupabaseError('saving_goal_contributions', error);
     for (const c of unsyncedContribs) {
       await db
         .update(savingGoalContributions)
@@ -235,12 +272,12 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         type: d.type,
         title: d.title,
         amount: d.amount,
-        due_date: d.due_date || null,
+        due_date: toValidDateOnly(d.due_date),
         status: d.status,
         updated_at: d.updated_at,
       }))
     );
-    if (error) throw error;
+    if (error) throw formatSupabaseError('debts_and_bills', error);
     for (const d of unsyncedDebts) {
       await db
         .update(debtsAndBills)
@@ -273,9 +310,9 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
     client.from('debts_and_bills').select('*').eq('user_id', userId),
   ]);
 
-  if (wErr) throw wErr;
-  if (cErr) throw cErr;
-  if (tErr) throw tErr;
+  if (wErr) throw formatSupabaseError('pull:wallets', wErr);
+  if (cErr) throw formatSupabaseError('pull:categories', cErr);
+  if (tErr) throw formatSupabaseError('pull:transactions', tErr);
 
   if (remoteWallets && remoteWallets.length > 0) {
     const localWalletIds = new Set(
