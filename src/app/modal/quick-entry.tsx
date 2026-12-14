@@ -20,6 +20,7 @@ import {
   Image as ImageIcon,
   ArrowRight,
   Calendar,
+  ChevronDown,
   FileText,
 } from 'lucide-react-native';
 import type {
@@ -35,6 +36,7 @@ import {
   formatNumberInput,
   parseNumberInput,
   formatDateOnly,
+  toISODateKey,
 } from '@/lib/format';
 import { THEME } from '@/lib/theme';
 import {
@@ -47,6 +49,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { CategoryIcon } from '@/components/ui/category-icon';
 import { Numpad } from '@/components/finance/numpad';
+import { DatePickerSheet } from '@/components/ui/date-picker-sheet';
 import { toast } from '@/components/ui/toast';
 
 const TYPES: { value: TransactionType; label: string }[] = [
@@ -341,6 +344,7 @@ export default function QuickEntryModal() {
   const [categoryId, setCategoryId] = React.useState<string | null>(null);
   const [note, setNote] = React.useState('');
   const [showNoteInput, setShowNoteInput] = React.useState(false);
+  const [datePickerOpen, setDatePickerOpen] = React.useState(false);
   const [dateISO, setDateISO] = React.useState(() => new Date().toISOString());
   const [source, setSource] = React.useState<TransactionSource>('APP');
   const [saving, setSaving] = React.useState(false);
@@ -745,13 +749,45 @@ export default function QuickEntryModal() {
             {/* Quick preset chips */}
             <QuickPresetStrip onAddPreset={handleAddPreset} />
 
-            {/* Date & Optional Note */}
+            {/* Date (clickable for backdating) & Optional Note */}
             <View style={styles.metaRow}>
-              <View style={styles.metaPill}>
-                <Calendar size={11} color={THEME.mutedForeground} />
-                <RNText style={styles.presetText}>
-                  {formatDateOnly(dateISO)}
-                </RNText>
+              <View style={styles.pillOverflow}>
+                <Pressable
+                  onPress={() => setDatePickerOpen(true)}
+                  android_ripple={CHIP_RIPPLE}
+                  style={[
+                    styles.metaPill,
+                    toISODateKey(dateISO) !==
+                      toISODateKey(new Date().toISOString()) &&
+                      styles.metaPillHighlight,
+                  ]}
+                >
+                  <Calendar
+                    size={11}
+                    color={
+                      toISODateKey(dateISO) !==
+                      toISODateKey(new Date().toISOString())
+                        ? THEME.foreground
+                        : THEME.mutedForeground
+                    }
+                  />
+                  <RNText
+                    style={[
+                      styles.presetText,
+                      toISODateKey(dateISO) !==
+                        toISODateKey(new Date().toISOString()) && {
+                        color: THEME.foreground,
+                        fontWeight: '600',
+                      },
+                    ]}
+                  >
+                    {toISODateKey(dateISO) ===
+                    toISODateKey(new Date().toISOString())
+                      ? `Hari ini • ${formatDateOnly(dateISO)}`
+                      : formatDateOnly(dateISO)}
+                  </RNText>
+                  <ChevronDown size={11} color={THEME.mutedForeground} />
+                </Pressable>
               </View>
               <View style={styles.pillOverflow}>
                 <Pressable
@@ -818,6 +854,14 @@ export default function QuickEntryModal() {
           </View>
         </View>
       )}
+
+      {/* Backdate / Date Picker Sheet */}
+      <DatePickerSheet
+        visible={datePickerOpen}
+        valueISO={dateISO}
+        onSelect={setDateISO}
+        onClose={() => setDatePickerOpen(false)}
+      />
     </View>
   );
 }
@@ -936,13 +980,17 @@ const styles = StyleSheet.create({
   metaPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: THEME.border,
     backgroundColor: '#141416',
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 5,
+  },
+  metaPillHighlight: {
+    borderColor: '#52525B',
+    backgroundColor: '#1F1F23',
   },
   bottomSection: {
     gap: 12,
