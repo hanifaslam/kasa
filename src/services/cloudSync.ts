@@ -92,6 +92,12 @@ function toValidDateOnly(value?: string | null): string | null {
   return parsed.toISOString().slice(0, 10);
 }
 
+function toTimestampMs(iso?: string | null): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 async function repointLocalWallet(
   loserId: string,
   winnerId: string
@@ -688,29 +694,48 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
   if (cErr) throw formatSupabaseError('pull:categories', cErr);
   if (tErr) throw formatSupabaseError('pull:transactions', tErr);
 
-  const newlyPulledWalletIds = new Set<string>();
-  const remoteWalletUpdatedAt = new Map<string, string>();
+  const syncedFromRemoteWalletIds = new Set<string>();
+  const remoteWalletUpdatedAtMs = new Map<string, number>();
 
   if (remoteWallets && remoteWallets.length > 0) {
-    const localWalletIds = new Set(
-      (await db.select({ id: wallets.id }).from(wallets)).map((r) => r.id)
+    const localWalletMap = new Map(
+      (await db.select().from(wallets)).map((w) => [w.id, w])
     );
     for (const row of remoteWallets) {
-      if (row.updated_at) {
-        remoteWalletUpdatedAt.set(row.id, row.updated_at);
+      const remoteMs = toTimestampMs(row.updated_at);
+      remoteWalletUpdatedAtMs.set(row.id, remoteMs);
+
+      const local = localWalletMap.get(row.id);
+      if (!local) {
+        await db.insert(wallets).values({
+          id: row.id,
+          name: row.name,
+          type: row.type,
+          balance: Number(row.balance) || 0,
+          created_at: row.created_at ?? new Date().toISOString(),
+          updated_at: row.updated_at ?? new Date().toISOString(),
+          is_synced: 1,
+        });
+        syncedFromRemoteWalletIds.add(row.id);
+        pulledWallets += 1;
+      } else if (
+        remoteMs > toTimestampMs(local.updated_at) ||
+        (remoteMs >= toTimestampMs(local.updated_at) &&
+          (Number(row.balance) || 0) !== local.balance)
+      ) {
+        // Another device updated this wallet more recently — mirror latest balance/name locally
+        await db
+          .update(wallets)
+          .set({
+            name: row.name,
+            type: row.type,
+            balance: Number(row.balance) || 0,
+            updated_at: row.updated_at ?? local.updated_at,
+            is_synced: 1,
+          })
+          .where(eq(wallets.id, row.id));
+        syncedFromRemoteWalletIds.add(row.id);
       }
-      if (localWalletIds.has(row.id)) continue;
-      await db.insert(wallets).values({
-        id: row.id,
-        name: row.name,
-        type: row.type,
-        balance: Number(row.balance) || 0,
-        created_at: row.created_at ?? new Date().toISOString(),
-        updated_at: row.updated_at ?? new Date().toISOString(),
-        is_synced: 1,
-      });
-      newlyPulledWalletIds.add(row.id);
-      pulledWallets += 1;
     }
   }
 
@@ -733,10 +758,23 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
     }
   }
 
-  if (remoteTx && remoteTx.length > 0) {
-    const localTxIds = new Set(
-      (await db.select({ id: transactions.id }).from(transactions)).map((r) => r.id)
-    );
+  if (remoteTx) {
+    const localTxRows = await db
+      .select({ id: transactions.id, is_synced: transactions.is_synced })
+      .from(transactions);
+    const localTxIds = new Set(localTxRows.map((r) => r.id));
+    const remoteTxIds = new Set(remoteTx.map((r) => r.id));
+
+    // Remove local synced transactions that were deleted on another device
+    const deletedRemotelyIds = localTxRows
+      .filter((r) => r.is_synced === 1 && !remoteTxIds.has(r.id))
+      .map((r) => r.id);
+    if (deletedRemotelyIds.length > 0) {
+      await db
+        .delete(transactions)
+        .where(inArray(transactions.id, deletedRemotelyIds));
+    }
+
     const knownWalletIds = new Set(
       (await db.select({ id: wallets.id }).from(wallets)).map((r) => r.id)
     );
@@ -762,12 +800,13 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
       });
 
       // Telegram Bot inserts directly into transactions queue without modifying wallet balance.
-      // Skip applying delta on a freshly restored wallet if another device already updated its balance after this tx.
+      // Skip applying delta if the wallet balance we just pulled from remote already reflects this tx.
       if (row.source === 'TELEGRAM') {
-        const walletUpdatedAt = remoteWalletUpdatedAt.get(row.wallet_id) ?? '';
+        const walletUpdatedMs = remoteWalletUpdatedAtMs.get(row.wallet_id) ?? 0;
+        const txCreatedMs = toTimestampMs(row.created_at);
         const alreadyAppliedOnRemote =
-          newlyPulledWalletIds.has(row.wallet_id) &&
-          walletUpdatedAt >= (row.created_at ?? '');
+          syncedFromRemoteWalletIds.has(row.wallet_id) &&
+          walletUpdatedMs >= txCreatedMs;
         if (!alreadyAppliedOnRemote) {
           const deltas = computeWalletBalanceDeltas({
             type: row.type,

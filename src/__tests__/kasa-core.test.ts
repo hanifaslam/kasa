@@ -233,6 +233,19 @@ describe('Kasa Smart Input offline Indonesian NLP parser', () => {
     expect(coffee.amount).toBe(22_000);
     expect(coffee.walletId).toBe('w-gopay');
     expect(coffee.categoryId).toBe('c-kopi');
+    expect(coffee.note).toBe('Kopi kenangan');
+
+    const lunch = parseNaturalTransactionLocal(
+      'makan siang 13k bca',
+      sampleWallets,
+      sampleCategories,
+      'w-cash'
+    );
+    expect(lunch.type).toBe('EXPENSE');
+    expect(lunch.amount).toBe(13_000);
+    expect(lunch.walletId).toBe('w-bca');
+    expect(lunch.categoryId).toBe('c-makan');
+    expect(lunch.note).toBe('Makan siang');
 
     const salary = parseNaturalTransactionLocal(
       'gajian 5jt bca',

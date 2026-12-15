@@ -32,6 +32,69 @@ const INCOME_KEYWORDS = [
 
 const TRANSFER_KEYWORDS = ['transfer', 'tf', 'pindah', 'topup', 'top up', 'isi saldo'];
 
+const PAYMENT_NOISE_WORDS = [
+  'shopeepay',
+  'spay',
+  'gopay',
+  'qris',
+  'ovo',
+  'dana',
+  'linkaja',
+  'cash',
+  'tunai',
+  'bca',
+  'mandiri',
+  'bri',
+  'bni',
+  'bsi',
+  'jago',
+  'seabank',
+  'blu',
+  'ewallet',
+  'e-wallet',
+  'debit',
+];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function cleanSmartNote(rawText: string, wallets: Wallet[]): string {
+  const walletTokens = new Set<string>(PAYMENT_NOISE_WORDS);
+  for (const w of wallets) {
+    const trimmed = w.name.trim().toLowerCase();
+    if (trimmed.length >= 2) walletTokens.add(trimmed);
+    for (const part of trimmed.split(/[\s/,-]+/)) {
+      if (part.length >= 2) walletTokens.add(part);
+    }
+  }
+
+  const sortedTokens = [...walletTokens].sort((a, b) => b.length - a.length);
+  const tokenPattern = sortedTokens.map(escapeRegex).join('|');
+
+  let cleaned = rawText
+    .replace(/(?:rp\.?\s*)?\d+(?:[.,]\d+)?\s*(?:juta|jt|ribu|rb|k)\b/gi, ' ')
+    .replace(/(?:rp\.?\s*)?\d{1,3}(?:\.\d{3})+\b/gi, ' ')
+    .replace(/(?:rp\.?\s*)?\d{4,}\b/gi, ' ');
+
+  if (tokenPattern) {
+    const walletRegex = new RegExp(
+      `(?:\\b(?:pakai|pake|via|dari|ke|di|dengan|dg|by)\\s+)?\\b(?:${tokenPattern})\\b`,
+      'gi'
+    );
+    cleaned = cleaned.replace(walletRegex, ' ');
+  }
+
+  cleaned = cleaned
+    .replace(/\s+/g, ' ')
+    .replace(/^[-,:;\s]+|[-,:;\s]+$/g, '')
+    .replace(/\b(?:pakai|pake|via|dari|ke|di|dengan|dg|by)$/i, '')
+    .trim();
+
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
 const CATEGORY_HINTS: Record<string, string[]> = {
   makan: ['makan', 'nasi', 'ayam', 'bakso', 'mie', 'soto', 'warteg', 'resto', 'gofood', 'grabfood', 'sarapan', 'lunch', 'dinner', 'sate'],
   'kopi & jajan': ['kopi', 'coffee', 'kenangan', 'fore', 'starbucks', 'jajan', 'snack', 'boba', 'teh', 'roti', 'es'],
@@ -178,11 +241,14 @@ export function parseNaturalTransactionLocal(
   const category = matchCategory(trimmed, type, categories);
 
   // Clean note: remove extracted amount tokens & wallet words for tidy memo
-  const cleanedNote = trimmed
-    .replace(/(?:rp\.?\s*)?\d+(?:[.,]\d+)?\s*(?:juta|jt|ribu|rb|k)\b/gi, '')
-    .replace(/(?:rp\.?\s*)?\d{1,3}(?:\.\d{3})+/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const cleanedNote =
+    type === 'TRANSFER'
+      ? trimmed
+          .replace(/(?:rp\.?\s*)?\d+(?:[.,]\d+)?\s*(?:juta|jt|ribu|rb|k)\b/gi, '')
+          .replace(/(?:rp\.?\s*)?\d{1,3}(?:\.\d{3})+/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      : cleanSmartNote(trimmed, wallets);
 
   return {
     type,
@@ -234,6 +300,8 @@ export async function parseSmartTransactionText(
     const prompt = `Kamu adalah parser transaksi keuangan Indonesia untuk aplikasi Kasa.
 Ubah teks pengguna menjadi JSON ketat tanpa markdown:
 {"type":"EXPENSE"|"INCOME"|"TRANSFER","amount":number,"wallet_id":string|null,"to_wallet_id":string|null,"category_id":string|null,"note":string}
+Aturan:
+- Field "note" harus berupa judul transaksi singkat & bersih TANPA nominal dan TANPA nama dompet/bank/e-wallet/metode bayar (contoh: "makan siang 13k bca" -> note: "Makan siang").
 Daftar dompet: [${walletList}]
 Daftar kategori: [${catList}]
 Teks pengguna: "${input}"`;
@@ -262,11 +330,21 @@ Teks pengguna: "${input}"`;
       data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
     const parsed = JSON.parse(rawText);
 
+    const resolvedType: TransactionType =
+      parsed.type === 'INCOME' || parsed.type === 'TRANSFER'
+        ? parsed.type
+        : 'EXPENSE';
+    const rawNote =
+      typeof parsed.note === 'string' && parsed.note.trim()
+        ? parsed.note.trim()
+        : '';
+    const finalNote =
+      resolvedType === 'TRANSFER'
+        ? rawNote || localFallback.note
+        : cleanSmartNote(rawNote, wallets) || localFallback.note;
+
     return {
-      type:
-        parsed.type === 'INCOME' || parsed.type === 'TRANSFER'
-          ? parsed.type
-          : 'EXPENSE',
+      type: resolvedType,
       amount:
         typeof parsed.amount === 'number' && parsed.amount > 0
           ? Math.round(parsed.amount)
@@ -283,7 +361,7 @@ Teks pengguna: "${input}"`;
         categories.some((c) => c.id === parsed.category_id)
           ? parsed.category_id
           : localFallback.categoryId,
-      note: typeof parsed.note === 'string' && parsed.note.trim() ? parsed.note.trim() : localFallback.note,
+      note: finalNote,
       date: new Date().toISOString(),
       confidence: 0.96,
       engine: 'GEMINI',

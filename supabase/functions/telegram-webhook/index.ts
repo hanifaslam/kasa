@@ -28,6 +28,55 @@ const INCOME_KEYWORDS = [
 ];
 const TRANSFER_KEYWORDS = ['transfer', 'tf', 'pindah', 'topup', 'top up', 'isi saldo'];
 
+const PAYMENT_NOISE_WORDS = [
+  'shopeepay', 'spay', 'gopay', 'qris', 'ovo', 'dana', 'linkaja',
+  'cash', 'tunai', 'bca', 'mandiri', 'bri', 'bni', 'bsi', 'jago', 'seabank', 'blu',
+  'ewallet', 'e-wallet', 'debit', 'kartu',
+];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanTransactionNote(
+  rawText: string,
+  wallets: Array<{ id: string; name: string; type: string }>
+): string {
+  const walletTokens = new Set<string>(PAYMENT_NOISE_WORDS);
+  for (const w of wallets) {
+    const trimmed = w.name.trim().toLowerCase();
+    if (trimmed.length >= 2) walletTokens.add(trimmed);
+    for (const part of trimmed.split(/[\s/,-]+/)) {
+      if (part.length >= 2) walletTokens.add(part);
+    }
+  }
+
+  const sortedTokens = [...walletTokens].sort((a, b) => b.length - a.length);
+  const tokenPattern = sortedTokens.map(escapeRegex).join('|');
+
+  let cleaned = rawText
+    .replace(/(?:rp\.?\s*)?\d+(?:[.,]\d+)?\s*(?:juta|jt|ribu|rb|k)\b/gi, ' ')
+    .replace(/(?:rp\.?\s*)?\d{1,3}(?:\.\d{3})+\b/gi, ' ')
+    .replace(/(?:rp\.?\s*)?\d{4,}\b/gi, ' ');
+
+  if (tokenPattern) {
+    const walletRegex = new RegExp(
+      `(?:\\b(?:pakai|pake|via|dari|ke|di|dengan|dg|by)\\s+)?\\b(?:${tokenPattern})\\b`,
+      'gi'
+    );
+    cleaned = cleaned.replace(walletRegex, ' ');
+  }
+
+  cleaned = cleaned
+    .replace(/\s+/g, ' ')
+    .replace(/^[-,:;\s]+|[-,:;\s]+$/g, '')
+    .replace(/\b(?:pakai|pake|via|dari|ke|di|dengan|dg|by)$/i, '')
+    .trim();
+
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
 function parseLocalFallback(
   message: string,
   wallets: Array<{ id: string; name: string; type: string }>,
@@ -71,11 +120,7 @@ function parseLocalFallback(
     (c) => c.type === type && lower.includes(c.name.toLowerCase())
   );
 
-  const note = message
-    .replace(/(?:rp\.?\s*)?\d+(?:[.,]\d+)?\s*(?:juta|jt|ribu|rb|k)\b/gi, '')
-    .replace(/(?:rp\.?\s*)?\d{1,3}(?:\.\d{3})+/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const note = cleanTransactionNote(message, wallets);
 
   return {
     type,
@@ -98,6 +143,9 @@ async function parseWithGemini(
   try {
     const prompt = `Parser transaksi keuangan Indonesia untuk Kasa. Kembalikan JSON ketat tanpa markdown:
 {"type":"EXPENSE"|"INCOME"|"TRANSFER","amount":number,"wallet_id":string|null,"to_wallet_id":string|null,"category_id":string|null,"note":string}
+Aturan:
+- Singkatan nominal: k/rb/ribu = x1.000 (mis. 13k = 13000), jt/juta = x1.000.000 (mis. 5jt = 5000000).
+- Field "note" wajib berupa judul transaksi singkat & bersih TANPA nominal dan TANPA nama dompet/bank/e-wallet/metode bayar (contoh: "makan siang 13k bca" -> note: "Makan siang", "kopi kenangan 22k qris" -> note: "Kopi kenangan").
 Dompet: ${wallets.map((w) => `${w.id}:${w.name}(${w.type})`).join(', ')}
 Kategori: ${categories.map((c) => `${c.id}:${c.name}(${c.type})`).join(', ')}
 Pesan: "${message}"`;
@@ -129,13 +177,22 @@ Pesan: "${message}"`;
     const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
     const parsed = JSON.parse(raw);
 
+    const parsedType =
+      parsed.type === 'INCOME' || parsed.type === 'TRANSFER' ? parsed.type : fallback.type;
+    const rawNote =
+      typeof parsed.note === 'string' && parsed.note.trim() ? parsed.note.trim() : '';
+    const cleanedNote =
+      parsedType === 'TRANSFER'
+        ? rawNote || fallback.note
+        : cleanTransactionNote(rawNote, wallets) || fallback.note;
+
     return {
-      type: parsed.type === 'INCOME' || parsed.type === 'TRANSFER' ? parsed.type : fallback.type,
+      type: parsedType,
       amount: Math.round(Number(parsed.amount) || 0) || fallback.amount,
       wallet_id: wallets.some((w) => w.id === parsed.wallet_id) ? parsed.wallet_id : fallback.wallet_id,
       to_wallet_id: wallets.some((w) => w.id === parsed.to_wallet_id) ? parsed.to_wallet_id : null,
       category_id: categories.some((c) => c.id === parsed.category_id) ? parsed.category_id : fallback.category_id,
-      note: typeof parsed.note === 'string' && parsed.note.trim() ? parsed.note.trim() : fallback.note,
+      note: cleanedNote,
     };
   } catch (err) {
     console.error('Gemini parse error, using local fallback:', err);
@@ -157,7 +214,7 @@ Deno.serve(async (req) => {
     if (text === '/start' || text === '/help') {
       await sendTelegramMessage(
         chatId,
-        'Halo! Ini *Kasa Bot*.\n\n1. Buka aplikasi Kasa → Pengaturan → Pairing Telegram Bot → buat kode 6 digit.\n2. Kirim `/pair <kode>` di chat ini.\n3. Setelah tertaut, langsung kirim transaksi seperti:\n• `kopi kenangan 22rb qris`\n• `makan siang 35rb gopay`\n• `gajian 5jt bca`'
+        'Halo! Ini *Kasa Bot*.\n\n1. Buka aplikasi Kasa → Pengaturan → Pairing Telegram Bot → buat kode 6 digit.\n2. Kirim `/pair <kode>` di chat ini.\n3. Setelah tertaut, langsung kirim transaksi seperti:\n• `kopi kenangan 22k qris`\n• `makan siang 13k bca`\n• `gajian 5jt bca`'
       );
       return new Response('ok', { status: 200 });
     }
@@ -198,7 +255,7 @@ Deno.serve(async (req) => {
 
       await sendTelegramMessage(
         chatId,
-        'Akun Kasa berhasil tertaut! Kirim pesan seperti `kopi kenangan 22rb qris` untuk langsung mencatat.'
+        'Akun Kasa berhasil tertaut! Kirim pesan seperti `kopi kenangan 22k qris` atau `makan siang 13k bca` untuk langsung mencatat.'
       );
       return new Response('ok', { status: 200 });
     }
@@ -235,7 +292,7 @@ Deno.serve(async (req) => {
     if (amount <= 0 || !walletId) {
       await sendTelegramMessage(
         chatId,
-        'Nominal tidak terbaca. Contoh format: `makan siang 35rb gopay`'
+        'Nominal tidak terbaca. Contoh format: `makan siang 13k bca`'
       );
       return new Response('ok', { status: 200 });
     }
@@ -258,9 +315,12 @@ Deno.serve(async (req) => {
 
     const walletName =
       userWallets?.find((w) => w.id === walletId)?.name ?? 'Dompet';
+    const categoryName = parsed.category_id
+      ? userCategories?.find((c) => c.id === parsed.category_id)?.name
+      : null;
     await sendTelegramMessage(
       chatId,
-      `Tercatat: *${parsed.note || text}*\nNominal: *Rp${amount.toLocaleString('id-ID')}*\nDompet: ${walletName}`
+      `Tercatat: *${parsed.note || text}*\nNominal: *Rp${amount.toLocaleString('id-ID')}*\nDompet: ${walletName}${categoryName ? `\nKategori: ${categoryName}` : ''}`
     );
 
     return new Response('ok', { status: 200 });
