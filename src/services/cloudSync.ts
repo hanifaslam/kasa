@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@/db/client';
 import {
   wallets,
@@ -10,8 +10,16 @@ import {
   savingGoals,
   savingGoalContributions,
   debtsAndBills,
+  pendingDeletes,
+  type SyncableTableName,
 } from '@/db/schema';
 import { computeWalletBalanceDeltas } from '@/lib/finance';
+import {
+  normalizeEntityKey,
+  planCategoryDeduplication,
+  planWalletDeduplication,
+} from '@/lib/dedupe';
+import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import type {
   CloudAuthUser,
   CloudSyncAdapter,
@@ -84,6 +92,333 @@ function toValidDateOnly(value?: string | null): string | null {
   return parsed.toISOString().slice(0, 10);
 }
 
+async function repointLocalWallet(
+  loserId: string,
+  winnerId: string
+): Promise<void> {
+  await db
+    .update(transactions)
+    .set({ wallet_id: winnerId })
+    .where(eq(transactions.wallet_id, loserId));
+  await db
+    .update(transactions)
+    .set({ to_wallet_id: winnerId })
+    .where(eq(transactions.to_wallet_id, loserId));
+  await db.delete(wallets).where(eq(wallets.id, loserId));
+
+  const prefs = usePreferencesStore.getState();
+  if (prefs.lastWalletId === loserId) {
+    prefs.setLastWalletId(winnerId);
+  }
+}
+
+async function repointLocalCategory(
+  loserId: string,
+  winnerId: string
+): Promise<void> {
+  await db
+    .update(transactions)
+    .set({ category_id: winnerId })
+    .where(eq(transactions.category_id, loserId));
+
+  const [winnerBudgets, loserBudgets] = await Promise.all([
+    db.select().from(budgets).where(eq(budgets.category_id, winnerId)),
+    db.select().from(budgets).where(eq(budgets.category_id, loserId)),
+  ]);
+  const existingWinnerMonths = new Set(winnerBudgets.map((b) => b.month));
+
+  for (const b of loserBudgets) {
+    if (existingWinnerMonths.has(b.month)) {
+      await db.delete(budgets).where(eq(budgets.id, b.id));
+    } else {
+      await db
+        .update(budgets)
+        .set({ category_id: winnerId })
+        .where(eq(budgets.id, b.id));
+      existingWinnerMonths.add(b.month);
+    }
+  }
+
+  await db.delete(categories).where(eq(categories.id, loserId));
+}
+
+/**
+ * Reconciles & deduplicates wallets and categories across Supabase & local SQLite:
+ * 1. Merges duplicate remote rows sharing `(name, type)` so previously duplicated
+ *    multi-device defaults are cleaned up safely with FK remapping.
+ * 2. Adopts canonical remote IDs for matching local seeded rows BEFORE Step 1 push
+ *    so fresh devices / reinstalls never create duplicate default wallets or categories.
+ */
+async function reconcileAndDeduplicateDefaults(
+  client: SupabaseClient,
+  userId: string
+): Promise<void> {
+  const [
+    { data: remoteWallets, error: wErr },
+    { data: remoteCats, error: cErr },
+    { data: remoteTx },
+    { data: remoteBudgets },
+  ] = await Promise.all([
+    client.from('wallets').select('*').eq('user_id', userId),
+    client.from('categories').select('*').eq('user_id', userId),
+    client
+      .from('transactions')
+      .select('id, wallet_id, to_wallet_id, category_id')
+      .eq('user_id', userId),
+    client.from('budgets').select('id, category_id, month').eq('user_id', userId),
+  ]);
+
+  if (wErr || cErr) return;
+
+  const walletList = [...(remoteWallets ?? [])];
+  const catList = [...(remoteCats ?? [])];
+
+  const walletRefCounts = new Map<string, number>();
+  const catRefCounts = new Map<string, number>();
+  for (const tx of remoteTx ?? []) {
+    if (tx.wallet_id) {
+      walletRefCounts.set(tx.wallet_id, (walletRefCounts.get(tx.wallet_id) ?? 0) + 1);
+    }
+    if (tx.to_wallet_id) {
+      walletRefCounts.set(
+        tx.to_wallet_id,
+        (walletRefCounts.get(tx.to_wallet_id) ?? 0) + 1
+      );
+    }
+    if (tx.category_id) {
+      catRefCounts.set(tx.category_id, (catRefCounts.get(tx.category_id) ?? 0) + 1);
+    }
+  }
+  for (const b of remoteBudgets ?? []) {
+    if (b.category_id) {
+      catRefCounts.set(b.category_id, (catRefCounts.get(b.category_id) ?? 0) + 1);
+    }
+  }
+
+  // A. Merge any existing remote wallet duplicates
+  const removedRemoteWalletIds = new Set<string>();
+  const walletPlans = planWalletDeduplication(walletList, walletRefCounts);
+  if (walletPlans.length > 0) {
+    const localWalletIds = new Set(
+      (await db.select({ id: wallets.id }).from(wallets)).map((r) => r.id)
+    );
+    const now = new Date().toISOString();
+
+    for (const { winner, losers } of walletPlans) {
+      let mergedBalance = Number(winner.balance) || 0;
+
+      for (const loser of losers) {
+        const { error: txErr1 } = await client
+          .from('transactions')
+          .update({ wallet_id: winner.id })
+          .eq('user_id', userId)
+          .eq('wallet_id', loser.id);
+        if (txErr1) continue;
+
+        const { error: txErr2 } = await client
+          .from('transactions')
+          .update({ to_wallet_id: winner.id })
+          .eq('user_id', userId)
+          .eq('to_wallet_id', loser.id);
+        if (txErr2) continue;
+
+        const { error: delErr } = await client
+          .from('wallets')
+          .delete()
+          .eq('user_id', userId)
+          .eq('id', loser.id);
+        if (delErr) continue;
+
+        mergedBalance += Number(loser.balance) || 0;
+        removedRemoteWalletIds.add(loser.id);
+
+        if (localWalletIds.has(loser.id)) {
+          if (!localWalletIds.has(winner.id)) {
+            await db.insert(wallets).values({
+              id: winner.id,
+              name: winner.name,
+              type: winner.type,
+              balance: Number(winner.balance) || 0,
+              created_at: winner.created_at ?? now,
+              updated_at: winner.updated_at ?? now,
+              is_synced: 1,
+            });
+            localWalletIds.add(winner.id);
+          }
+          await repointLocalWallet(loser.id, winner.id);
+          localWalletIds.delete(loser.id);
+        }
+      }
+
+      if (mergedBalance !== (Number(winner.balance) || 0)) {
+        winner.balance = mergedBalance;
+        await client
+          .from('wallets')
+          .update({ balance: mergedBalance, updated_at: now })
+          .eq('user_id', userId)
+          .eq('id', winner.id);
+        if (localWalletIds.has(winner.id)) {
+          await db
+            .update(wallets)
+            .set({ balance: mergedBalance, updated_at: now, is_synced: 1 })
+            .where(eq(wallets.id, winner.id));
+        }
+      }
+    }
+  }
+
+  // B. Merge any existing remote category duplicates
+  const removedRemoteCatIds = new Set<string>();
+  const catPlans = planCategoryDeduplication(catList, catRefCounts);
+  if (catPlans.length > 0) {
+    const localCatIds = new Set(
+      (await db.select({ id: categories.id }).from(categories)).map((r) => r.id)
+    );
+    const now = new Date().toISOString();
+
+    for (const { winner, losers } of catPlans) {
+      const winnerBudgetMonths = new Set(
+        (remoteBudgets ?? [])
+          .filter((b) => b.category_id === winner.id)
+          .map((b) => b.month)
+      );
+
+      for (const loser of losers) {
+        await client
+          .from('transactions')
+          .update({ category_id: winner.id })
+          .eq('user_id', userId)
+          .eq('category_id', loser.id);
+
+        const loserBudgets = (remoteBudgets ?? []).filter(
+          (b) => b.category_id === loser.id
+        );
+        for (const b of loserBudgets) {
+          if (winnerBudgetMonths.has(b.month)) {
+            await client
+              .from('budgets')
+              .delete()
+              .eq('user_id', userId)
+              .eq('id', b.id);
+          } else {
+            await client
+              .from('budgets')
+              .update({ category_id: winner.id })
+              .eq('user_id', userId)
+              .eq('id', b.id);
+            winnerBudgetMonths.add(b.month);
+          }
+        }
+
+        const { error: delErr } = await client
+          .from('categories')
+          .delete()
+          .eq('user_id', userId)
+          .eq('id', loser.id);
+        if (delErr) continue;
+
+        removedRemoteCatIds.add(loser.id);
+
+        if (localCatIds.has(loser.id)) {
+          if (!localCatIds.has(winner.id)) {
+            await db.insert(categories).values({
+              id: winner.id,
+              name: winner.name,
+              type: winner.type,
+              icon: winner.icon ?? 'circle-dot',
+              is_default: winner.is_default ? 1 : 0,
+              updated_at: winner.updated_at ?? now,
+              is_synced: 1,
+            });
+            localCatIds.add(winner.id);
+          }
+          await repointLocalCategory(loser.id, winner.id);
+          localCatIds.delete(loser.id);
+        }
+      }
+    }
+  }
+
+  // C. Adopt canonical remote IDs for local wallets/categories sharing `(name, type)`
+  const canonicalRemoteWallets = walletList.filter(
+    (w) => !removedRemoteWalletIds.has(w.id)
+  );
+  const remoteWalletByKey = new Map(
+    canonicalRemoteWallets.map((w) => [normalizeEntityKey(w.name, w.type), w])
+  );
+
+  if (remoteWalletByKey.size > 0) {
+    const localWallets = await db.select().from(wallets);
+    const localWalletIdSet = new Set(localWallets.map((w) => w.id));
+    const now = new Date().toISOString();
+
+    for (const lw of localWallets) {
+      const rw = remoteWalletByKey.get(normalizeEntityKey(lw.name, lw.type));
+      if (!rw || rw.id === lw.id) continue;
+
+      const localDelta = Number(lw.balance) || 0;
+      if (!localWalletIdSet.has(rw.id)) {
+        await db.insert(wallets).values({
+          id: rw.id,
+          name: rw.name,
+          type: rw.type,
+          balance: (Number(rw.balance) || 0) + localDelta,
+          created_at: rw.created_at ?? now,
+          updated_at: localDelta !== 0 ? now : (rw.updated_at ?? now),
+          is_synced: localDelta !== 0 ? 0 : 1,
+        });
+        localWalletIdSet.add(rw.id);
+      } else if (localDelta !== 0) {
+        await db
+          .update(wallets)
+          .set({
+            balance: sql`${wallets.balance} + ${localDelta}`,
+            updated_at: now,
+            is_synced: 0,
+          })
+          .where(eq(wallets.id, rw.id));
+      }
+
+      await repointLocalWallet(lw.id, rw.id);
+      localWalletIdSet.delete(lw.id);
+    }
+  }
+
+  const canonicalRemoteCats = catList.filter(
+    (c) => !removedRemoteCatIds.has(c.id)
+  );
+  const remoteCatByKey = new Map(
+    canonicalRemoteCats.map((c) => [normalizeEntityKey(c.name, c.type), c])
+  );
+
+  if (remoteCatByKey.size > 0) {
+    const localCats = await db.select().from(categories);
+    const localCatIdSet = new Set(localCats.map((c) => c.id));
+    const now = new Date().toISOString();
+
+    for (const lc of localCats) {
+      const rc = remoteCatByKey.get(normalizeEntityKey(lc.name, lc.type));
+      if (!rc || rc.id === lc.id) continue;
+
+      if (!localCatIdSet.has(rc.id)) {
+        await db.insert(categories).values({
+          id: rc.id,
+          name: rc.name,
+          type: rc.type,
+          icon: rc.icon ?? 'circle-dot',
+          is_default: rc.is_default ? 1 : 0,
+          updated_at: rc.updated_at ?? now,
+          is_synced: 1,
+        });
+        localCatIdSet.add(rc.id);
+      }
+
+      await repointLocalCategory(lc.id, rc.id);
+      localCatIdSet.delete(lc.id);
+    }
+  }
+}
+
 /**
  * Offline-First Two-Way Cloud Sync (Supabase Adapter):
  * 1. Ensures portable `public.users` row exists for the authenticated user.
@@ -109,6 +444,45 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
   if (userUpsertError) {
     throw formatSupabaseError('users', userUpsertError);
   }
+
+  // --- STEP 0.5: FLUSH PENDING LOCAL DELETES TO CLOUD (FK-safe child-first order) ---
+  const DELETE_ORDER: SyncableTableName[] = [
+    'saving_goal_contributions',
+    'transactions',
+    'budgets',
+    'saving_goals',
+    'debts_and_bills',
+    'categories',
+    'wallets',
+  ];
+  const queuedDeletes = await db.select().from(pendingDeletes);
+  let pushedDeletes = 0;
+
+  if (queuedDeletes.length > 0) {
+    for (const tableName of DELETE_ORDER) {
+      const batch = queuedDeletes.filter((d) => d.table_name === tableName);
+      if (batch.length === 0) continue;
+
+      const recordIds = batch.map((d) => d.record_id);
+      const { error } = await client
+        .from(tableName)
+        .delete()
+        .eq('user_id', userId)
+        .in('id', recordIds);
+      if (error) {
+        throw formatSupabaseError(`delete:${tableName}`, error);
+      }
+
+      const queueIds = batch.map((d) => d.id);
+      await db
+        .delete(pendingDeletes)
+        .where(inArray(pendingDeletes.id, queueIds));
+      pushedDeletes += batch.length;
+    }
+  }
+
+  // --- STEP 0.75: RECONCILE & DEDUPLICATE WALLETS/CATEGORIES ACROSS DEVICES ---
+  await reconcileAndDeduplicateDefaults(client, userId);
 
   // --- STEP 1: PUSH UNSYNCED LOCAL ROWS (FK-safe order) ---
   const unsyncedWallets = await db
@@ -314,11 +688,17 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
   if (cErr) throw formatSupabaseError('pull:categories', cErr);
   if (tErr) throw formatSupabaseError('pull:transactions', tErr);
 
+  const newlyPulledWalletIds = new Set<string>();
+  const remoteWalletUpdatedAt = new Map<string, string>();
+
   if (remoteWallets && remoteWallets.length > 0) {
     const localWalletIds = new Set(
       (await db.select({ id: wallets.id }).from(wallets)).map((r) => r.id)
     );
     for (const row of remoteWallets) {
+      if (row.updated_at) {
+        remoteWalletUpdatedAt.set(row.id, row.updated_at);
+      }
       if (localWalletIds.has(row.id)) continue;
       await db.insert(wallets).values({
         id: row.id,
@@ -329,6 +709,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         updated_at: row.updated_at ?? new Date().toISOString(),
         is_synced: 1,
       });
+      newlyPulledWalletIds.add(row.id);
       pulledWallets += 1;
     }
   }
@@ -380,24 +761,31 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         is_synced: 1,
       });
 
-      // Telegram Bot inserts directly into transactions queue without modifying wallet balance
+      // Telegram Bot inserts directly into transactions queue without modifying wallet balance.
+      // Skip applying delta on a freshly restored wallet if another device already updated its balance after this tx.
       if (row.source === 'TELEGRAM') {
-        const deltas = computeWalletBalanceDeltas({
-          type: row.type,
-          amount,
-          wallet_id: row.wallet_id,
-          to_wallet_id: row.to_wallet_id ?? null,
-        });
-        for (const [wId, delta] of Object.entries(deltas)) {
-          if (delta === 0) continue;
-          await db
-            .update(wallets)
-            .set({
-              balance: sql`${wallets.balance} + ${delta}`,
-              updated_at: now,
-              is_synced: 0,
-            })
-            .where(eq(wallets.id, wId));
+        const walletUpdatedAt = remoteWalletUpdatedAt.get(row.wallet_id) ?? '';
+        const alreadyAppliedOnRemote =
+          newlyPulledWalletIds.has(row.wallet_id) &&
+          walletUpdatedAt >= (row.created_at ?? '');
+        if (!alreadyAppliedOnRemote) {
+          const deltas = computeWalletBalanceDeltas({
+            type: row.type,
+            amount,
+            wallet_id: row.wallet_id,
+            to_wallet_id: row.to_wallet_id ?? null,
+          });
+          for (const [wId, delta] of Object.entries(deltas)) {
+            if (delta === 0) continue;
+            await db
+              .update(wallets)
+              .set({
+                balance: sql`${wallets.balance} + ${delta}`,
+                updated_at: now,
+                is_synced: 0,
+              })
+              .where(eq(wallets.id, wId));
+          }
         }
         pulledTelegramTx += 1;
       }
@@ -486,6 +874,35 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
     }
   }
 
+  // --- STEP 3: PUSH UPDATED WALLET BALANCES AFTER TELEGRAM PULLS ---
+  if (pulledTelegramTx > 0) {
+    const dirtyWallets = await db
+      .select()
+      .from(wallets)
+      .where(eq(wallets.is_synced, 0));
+    if (dirtyWallets.length > 0) {
+      const { error } = await client.from('wallets').upsert(
+        dirtyWallets.map((w) => ({
+          id: w.id,
+          user_id: userId,
+          name: w.name,
+          type: w.type,
+          balance: w.balance,
+          created_at: w.created_at,
+          updated_at: w.updated_at,
+        }))
+      );
+      if (!error) {
+        for (const w of dirtyWallets) {
+          await db
+            .update(wallets)
+            .set({ is_synced: 1 })
+            .where(eq(wallets.id, w.id));
+        }
+      }
+    }
+  }
+
   return {
     pushedWallets: unsyncedWallets.length,
     pushedCategories: unsyncedCats.length,
@@ -493,6 +910,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
     pushedBudgets: unsyncedBudgets.length,
     pushedGoals: unsyncedGoals.length,
     pushedDebts: unsyncedDebts.length,
+    pushedDeletes,
     pulledWallets,
     pulledCategories,
     pulledTransactions,

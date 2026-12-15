@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, TouchableOpacity, View } from 'react-native';
+import { RefreshControl, ScrollView, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -13,9 +13,11 @@ import {
   Sparkles,
   Trash2,
   UserCircle2,
+  AlertTriangle,
 } from 'lucide-react-native';
 import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
+import { runCloudSync } from '@/services/autoSync';
 import {
   computeMonthlyCashflow,
   computeTotalBalance,
@@ -37,7 +39,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { Sheet } from '@/components/ui/sheet';
-import { Dialog } from '@/components/ui/dialog';
+import { toast } from '@/components/ui/toast';
 import { TransactionRow } from '@/components/finance/transaction-row';
 
 const DAY_NAMES_ID = [
@@ -76,6 +78,7 @@ export default function HomeScreen() {
   const categories = useFinanceStore((s) => s.categories);
   const transactions = useFinanceStore((s) => s.transactions);
   const deleteTransaction = useFinanceStore((s) => s.deleteTransaction);
+  const hydrate = useFinanceStore((s) => s.hydrate);
 
   const hideBalance = usePreferencesStore((s) => s.hideBalance);
   const toggleHideBalance = usePreferencesStore((s) => s.toggleHideBalance);
@@ -85,6 +88,28 @@ export default function HomeScreen() {
 
   const [selectedTx, setSelectedTx] = React.useState<Transaction | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
+
+  const handlePullRefresh = async () => {
+    setRefreshing(true);
+    try {
+      if (cloudUserEmail) {
+        const report = await runCloudSync({ silent: false });
+        if (report && report.pulledTransactions > 0) {
+          toast.success(
+            'Data diperbarui',
+            `${report.pulledTransactions} transaksi baru masuk.`
+          );
+        }
+      } else {
+        await hydrate();
+      }
+    } catch {
+      toast.info('Mode offline', 'Menampilkan data terbaru dari perangkat.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const todayLabel = React.useMemo(() => formatTodaySubtitle(), []);
 
@@ -134,11 +159,22 @@ export default function HomeScreen() {
     return groups;
   }, [monthlyTransactions]);
 
+  const handleCloseTxSheet = () => {
+    setConfirmDeleteOpen(false);
+    setSelectedTx(null);
+  };
+
+  const handleSelectTx = (tx: Transaction) => {
+    setConfirmDeleteOpen(false);
+    setSelectedTx(tx);
+  };
+
   const handleConfirmDelete = async () => {
     if (!selectedTx) return;
     await deleteTransaction(selectedTx.id);
     setConfirmDeleteOpen(false);
     setSelectedTx(null);
+    toast.success('Transaksi dihapus', 'Saldo dompet telah dikembalikan.');
   };
 
   return (
@@ -150,6 +186,15 @@ export default function HomeScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 120 }}
         className="flex-1 px-4"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handlePullRefresh}
+            tintColor={THEME.foreground}
+            colors={[THEME.foreground]}
+            progressBackgroundColor={THEME.card}
+          />
+        }
       >
         {/* Top Header */}
         <View className="flex-row items-center justify-between py-4">
@@ -404,7 +449,7 @@ export default function HomeScreen() {
                               : undefined
                           }
                           hideBalance={hideBalance}
-                          onPress={setSelectedTx}
+                          onPress={handleSelectTx}
                         />
                         {idx < group.items.length - 1 ? <Separator /> : null}
                       </React.Fragment>
@@ -420,7 +465,7 @@ export default function HomeScreen() {
       {/* Transaction Detail Sheet */}
       <Sheet
         visible={Boolean(selectedTx)}
-        onClose={() => setSelectedTx(null)}
+        onClose={handleCloseTxSheet}
         title="Detail Transaksi"
         subtitle={selectedTx ? formatShortDate(selectedTx.date) : undefined}
       >
@@ -487,49 +532,56 @@ export default function HomeScreen() {
               ) : null}
             </View>
 
-            <Button
-              variant="destructive"
-              onPress={() => setConfirmDeleteOpen(true)}
-            >
-              <View className="flex-row items-center gap-2">
-                <Trash2 size={15} color={THEME.expense} />
-                <Text className="text-sm font-semibold text-expense">
-                  Hapus Transaksi
-                </Text>
+            {confirmDeleteOpen ? (
+              <View className="rounded-xl border border-expense/35 bg-expense/10 p-4">
+                <View className="flex-row items-start gap-3">
+                  <View className="mt-0.5 h-8 w-8 items-center justify-center rounded-full border border-expense/30 bg-expense/15">
+                    <AlertTriangle size={15} color={THEME.expense} strokeWidth={2} />
+                  </View>
+                  <View className="flex-1">
+                    <Text className="text-sm font-semibold text-foreground">
+                      Hapus transaksi ini?
+                    </Text>
+                    <Text className="mt-0.5 text-xs leading-5 text-muted-foreground">
+                      Saldo dompet terkait akan otomatis dikembalikan seperti semula.
+                    </Text>
+                  </View>
+                </View>
+                <View className="mt-4 flex-row gap-2.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="flex-1"
+                    onPress={() => setConfirmDeleteOpen(false)}
+                  >
+                    <Text>Batal</Text>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="flex-1"
+                    onPress={handleConfirmDelete}
+                  >
+                    <Text>Ya, Hapus</Text>
+                  </Button>
+                </View>
               </View>
-            </Button>
+            ) : (
+              <Button
+                variant="destructive"
+                onPress={() => setConfirmDeleteOpen(true)}
+              >
+                <View className="flex-row items-center gap-2">
+                  <Trash2 size={15} color={THEME.expense} />
+                  <Text className="text-sm font-semibold text-expense">
+                    Hapus Transaksi
+                  </Text>
+                </View>
+              </Button>
+            )}
           </View>
         ) : null}
       </Sheet>
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog
-        open={confirmDeleteOpen}
-        onOpenChange={setConfirmDeleteOpen}
-        tone="destructive"
-        title="Hapus transaksi ini?"
-        description="Saldo dompet terkait akan otomatis dikembalikan seperti semula."
-        footer={
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="flex-1"
-              onPress={() => setConfirmDeleteOpen(false)}
-            >
-              <Text>Batal</Text>
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              className="flex-1"
-              onPress={handleConfirmDelete}
-            >
-              <Text>Hapus</Text>
-            </Button>
-          </>
-        }
-      />
     </View>
   );
 }

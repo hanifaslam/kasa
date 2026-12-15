@@ -11,8 +11,8 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowRight, ChevronLeft, CheckCircle2, AlertCircle } from 'lucide-react-native';
 import { supabaseSyncAdapter } from '@/services/cloudSync';
+import { runCloudSync } from '@/services/autoSync';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
-import { useFinanceStore } from '@/stores/useFinanceStore';
 import { THEME } from '@/lib/theme';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
@@ -32,8 +32,6 @@ export default function AuthScreen() {
     (s) => s.setHasCompletedOnboarding
   );
   const setCloudSession = usePreferencesStore((s) => s.setCloudSession);
-  const setLastSyncedAt = usePreferencesStore((s) => s.setLastSyncedAt);
-  const hydrate = useFinanceStore((s) => s.hydrate);
 
   const initialStep: ScreenStep =
     params.mode === 'signin'
@@ -146,18 +144,14 @@ export default function AuthScreen() {
         if (res.user) {
           setCloudSession(res.user.email);
           setHasCompletedOnboarding(true);
-          const report = await supabaseSyncAdapter.sync(res.user.id);
-          setLastSyncedAt(report.syncedAt);
-          await hydrate();
+          await runCloudSync({ silent: false });
           router.replace('/(tabs)');
         }
       } else {
         const user = await supabaseSyncAdapter.signIn(email.trim(), password);
         setCloudSession(user.email);
         setHasCompletedOnboarding(true);
-        const report = await supabaseSyncAdapter.sync(user.id);
-        setLastSyncedAt(report.syncedAt);
-        await hydrate();
+        await runCloudSync({ silent: false });
         if (params.from === 'settings' && router.canGoBack()) {
           router.back();
         } else {

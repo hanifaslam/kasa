@@ -7,6 +7,11 @@ Aplikasi pencatat keuangan pribadi berbasis **Expo / React Native** dengan pende
 ## Download Aplikasi (Android)
 Buka halaman [**GitHub Releases Terbaru**](https://github.com/hanifaslam/kasa/releases/latest), unduh file **`Kasa-v*.apk`** di bagian **Assets**, lalu install langsung di HP Android.
 
+## Buka di iPhone (Expo Go — Tanpa Apple Developer Account)
+1. Install **Expo Go** di App Store pada iPhone.
+2. Buka aplikasi **Expo Go**, login dengan akun Expo yang terdaftar (atau buka dashboard [**EAS Updates**](https://expo.dev/accounts/ccokicokii/projects/kasa/updates) lalu scan QR code dari branch **`preview`**).
+3. Tap proyek **Kasa** → branch **`preview`**. Aplikasi bisa langsung dipakai kapan saja tanpa laptop menyala, dan otomatis mendapat update terbaru setiap kali ada perubahan di `main` (via workflow `Publish EAS Update`).
+
 ## Fitur Utama
 
 ### Fase 1: Core MVP (Offline-First)

@@ -10,6 +10,8 @@ import {
   savingGoals,
   savingGoalContributions,
   debtsAndBills,
+  pendingDeletes,
+  type SyncableTableName,
   type Wallet,
   type WalletType,
   type Category,
@@ -29,6 +31,10 @@ import {
   computeWalletBalanceDeltas,
   invertWalletBalanceDeltas,
 } from '@/lib/finance';
+import {
+  registerSyncHydrator,
+  scheduleBackgroundSync,
+} from '@/services/autoSync';
 
 export interface CreateTransactionInput {
   type: TransactionType;
@@ -53,6 +59,7 @@ interface FinanceState {
   savingGoals: SavingGoal[];
   contributions: SavingGoalContribution[];
   debtsAndBills: DebtOrBill[];
+  pendingDeletesCount: number;
 
   hydrate: () => Promise<void>;
 
@@ -134,6 +141,22 @@ async function applyDeltasToDb(
   }
 }
 
+async function queuePendingDelete(
+  tableName: SyncableTableName,
+  recordId: string,
+  now: string
+): Promise<void> {
+  await db
+    .insert(pendingDeletes)
+    .values({
+      id: `${tableName}:${recordId}`,
+      table_name: tableName,
+      record_id: recordId,
+      deleted_at: now,
+    })
+    .onConflictDoNothing();
+}
+
 export const useFinanceStore = create<FinanceState>((set, get) => ({
   isReady: false,
   isLoading: false,
@@ -146,6 +169,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
   savingGoals: [],
   contributions: [],
   debtsAndBills: [],
+  pendingDeletesCount: 0,
 
   hydrate: async () => {
     set({ isLoading: true, error: null });
@@ -161,6 +185,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
         goalRows,
         contribRows,
         debtBillRows,
+        pendingDeleteRows,
       ] = await Promise.all([
         db.select().from(wallets),
         db.select().from(categories),
@@ -172,6 +197,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
           .from(savingGoalContributions)
           .orderBy(desc(savingGoalContributions.date)),
         db.select().from(debtsAndBills),
+        db.select({ id: pendingDeletes.id }).from(pendingDeletes),
       ]);
 
       set({
@@ -182,6 +208,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
         savingGoals: goalRows,
         contributions: contribRows,
         debtsAndBills: debtBillRows,
+        pendingDeletesCount: pendingDeleteRows.length,
         isReady: true,
         isLoading: false,
       });
@@ -235,6 +262,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
       };
     });
 
+    scheduleBackgroundSync();
     return record;
   },
 
@@ -248,6 +276,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     );
 
     await db.delete(transactions).where(eq(transactions.id, id));
+    await queuePendingDelete('transactions', id, now);
     await applyDeltasToDb(reverseDeltas, now);
 
     set((state) => ({
@@ -262,7 +291,9 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
         };
       }),
       transactions: state.transactions.filter((t) => t.id !== id),
+      pendingDeletesCount: state.pendingDeletesCount + 1,
     }));
+    scheduleBackgroundSync();
   },
 
   addWallet: async (input) => {
@@ -278,6 +309,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     };
     await db.insert(wallets).values(wallet);
     set((state) => ({ wallets: [...state.wallets, wallet] }));
+    scheduleBackgroundSync();
     return wallet;
   },
 
@@ -308,6 +340,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
           : w
       ),
     }));
+    scheduleBackgroundSync();
   },
 
   deleteWallet: async (id) => {
@@ -317,10 +350,14 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     if (hasTx || get().wallets.length <= 1) {
       return false;
     }
+    const now = new Date().toISOString();
     await db.delete(wallets).where(eq(wallets.id, id));
+    await queuePendingDelete('wallets', id, now);
     set((state) => ({
       wallets: state.wallets.filter((w) => w.id !== id),
+      pendingDeletesCount: state.pendingDeletesCount + 1,
     }));
+    scheduleBackgroundSync();
     return true;
   },
 
@@ -337,6 +374,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     };
     await db.insert(categories).values(category);
     set((state) => ({ categories: [...state.categories, category] }));
+    scheduleBackgroundSync();
     return category;
   },
 
@@ -344,20 +382,29 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     const cat = get().categories.find((c) => c.id === id);
     if (!cat || cat.is_default === 1) return;
 
+    const now = new Date().toISOString();
+    const removedBudgets = get().budgets.filter((b) => b.category_id === id);
+
     await db
       .update(transactions)
       .set({ category_id: null, is_synced: 0 })
       .where(eq(transactions.category_id, id));
     await db.delete(budgets).where(eq(budgets.category_id, id));
+    for (const b of removedBudgets) {
+      await queuePendingDelete('budgets', b.id, now);
+    }
     await db.delete(categories).where(eq(categories.id, id));
+    await queuePendingDelete('categories', id, now);
 
     set((state) => ({
       categories: state.categories.filter((c) => c.id !== id),
       budgets: state.budgets.filter((b) => b.category_id !== id),
       transactions: state.transactions.map((t) =>
-        t.category_id === id ? { ...t, category_id: null } : t
+        t.category_id === id ? { ...t, category_id: null, is_synced: 0 } : t
       ),
+      pendingDeletesCount: state.pendingDeletesCount + 1 + removedBudgets.length,
     }));
+    scheduleBackgroundSync();
   },
 
   upsertBudget: async (input) => {
@@ -395,13 +442,18 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
       await db.insert(budgets).values(budget);
       set((state) => ({ budgets: [...state.budgets, budget] }));
     }
+    scheduleBackgroundSync();
   },
 
   deleteBudget: async (id) => {
+    const now = new Date().toISOString();
     await db.delete(budgets).where(eq(budgets.id, id));
+    await queuePendingDelete('budgets', id, now);
     set((state) => ({
       budgets: state.budgets.filter((b) => b.id !== id),
+      pendingDeletesCount: state.pendingDeletesCount + 1,
     }));
+    scheduleBackgroundSync();
   },
 
   addSavingGoal: async (input) => {
@@ -417,6 +469,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     };
     await db.insert(savingGoals).values(goal);
     set((state) => ({ savingGoals: [...state.savingGoals, goal] }));
+    scheduleBackgroundSync();
     return goal;
   },
 
@@ -455,14 +508,19 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
           : g
       ),
     }));
+    scheduleBackgroundSync();
   },
 
   deleteSavingGoal: async (id) => {
+    const now = new Date().toISOString();
     await db.delete(savingGoals).where(eq(savingGoals.id, id));
+    await queuePendingDelete('saving_goals', id, now);
     set((state) => ({
       savingGoals: state.savingGoals.filter((g) => g.id !== id),
       contributions: state.contributions.filter((c) => c.goal_id !== id),
+      pendingDeletesCount: state.pendingDeletesCount + 1,
     }));
+    scheduleBackgroundSync();
   },
 
   addDebtOrBill: async (input) => {
@@ -480,6 +538,7 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
     };
     await db.insert(debtsAndBills).values(item);
     set((state) => ({ debtsAndBills: [item, ...state.debtsAndBills] }));
+    scheduleBackgroundSync();
     return item;
   },
 
@@ -504,14 +563,19 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
       ),
     }));
 
+    scheduleBackgroundSync();
     return nextStatus;
   },
 
   deleteDebtOrBill: async (id) => {
+    const now = new Date().toISOString();
     await db.delete(debtsAndBills).where(eq(debtsAndBills.id, id));
+    await queuePendingDelete('debts_and_bills', id, now);
     set((state) => ({
       debtsAndBills: state.debtsAndBills.filter((d) => d.id !== id),
+      pendingDeletesCount: state.pendingDeletesCount + 1,
     }));
+    scheduleBackgroundSync();
   },
 
   getUnsyncedCount: () => {
@@ -522,7 +586,10 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
       s.transactions.filter((x) => x.is_synced === 0).length +
       s.budgets.filter((x) => x.is_synced === 0).length +
       s.savingGoals.filter((x) => x.is_synced === 0).length +
-      s.debtsAndBills.filter((x) => x.is_synced === 0).length
+      s.debtsAndBills.filter((x) => x.is_synced === 0).length +
+      s.pendingDeletesCount
     );
   },
 }));
+
+registerSyncHydrator(() => useFinanceStore.getState().hydrate());

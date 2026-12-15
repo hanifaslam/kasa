@@ -18,6 +18,7 @@ export interface SyncReport {
   pushedBudgets: number;
   pushedGoals: number;
   pushedDebts: number;
+  pushedDeletes: number;
   pulledWallets: number;
   pulledCategories: number;
   pulledTransactions: number;

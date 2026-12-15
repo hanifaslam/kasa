@@ -17,6 +17,10 @@ import {
   extractIndonesianAmount,
   parseNaturalTransactionLocal,
 } from '@/services/smartInput';
+import {
+  planCategoryDeduplication,
+  planWalletDeduplication,
+} from '@/lib/dedupe';
 import type { Budget, Category, Transaction, Wallet } from '@/db/schema';
 
 const sampleWallets: Wallet[] = [
@@ -251,5 +255,35 @@ describe('Kasa Smart Input offline Indonesian NLP parser', () => {
     expect(transfer.amount).toBe(500_000);
     expect(transfer.walletId).toBe('w-bca');
     expect(transfer.toWalletId).toBe('w-gopay');
+  });
+});
+
+describe('Kasa multi-device wallet & category deduplication', () => {
+  it('picks the wallet with transactions/balance as canonical winner and marks duplicates as losers', () => {
+    const dupWallets = [
+      { id: 'w-bca-new', name: 'BCA', type: 'BANK', balance: 0, created_at: '2026-12-15T08:00:00Z' },
+      { id: 'w-bca-old', name: ' bca ', type: 'BANK', balance: 1_500_000, created_at: '2026-12-10T08:00:00Z' },
+      { id: 'w-cash-1', name: 'Cash', type: 'CASH', balance: 50_000, created_at: '2026-12-10T08:00:00Z' },
+    ];
+    const refs = new Map<string, number>([['w-bca-old', 4]]);
+    const plans = planWalletDeduplication(dupWallets, refs);
+
+    expect(plans).toHaveLength(1);
+    expect(plans[0].winner.id).toBe('w-bca-old');
+    expect(plans[0].losers.map((l) => l.id)).toEqual(['w-bca-new']);
+  });
+
+  it('keeps EXPENSE and INCOME categories with same name separate while deduplicating identical pairs', () => {
+    const dupCats = [
+      { id: 'c-lain-exp-1', name: 'Lainnya', type: 'EXPENSE', is_default: true },
+      { id: 'c-lain-exp-2', name: 'lainnya', type: 'EXPENSE', is_default: true },
+      { id: 'c-lain-inc-1', name: 'Lainnya', type: 'INCOME', is_default: true },
+    ];
+    const refs = new Map<string, number>([['c-lain-exp-2', 3]]);
+    const plans = planCategoryDeduplication(dupCats, refs);
+
+    expect(plans).toHaveLength(1);
+    expect(plans[0].winner.id).toBe('c-lain-exp-2');
+    expect(plans[0].losers.map((l) => l.id)).toEqual(['c-lain-exp-1']);
   });
 });

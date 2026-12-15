@@ -21,6 +21,11 @@ import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { supabaseSyncAdapter } from '@/services/cloudSync';
 import {
+  isCloudSyncRunning,
+  runCloudSync,
+  subscribeCloudSyncState,
+} from '@/services/autoSync';
+import {
   exportTransactionsToCSV,
   exportTransactionsToPDF,
 } from '@/services/export';
@@ -53,13 +58,11 @@ export default function SettingsScreen() {
   const transactions = useFinanceStore((s) => s.transactions);
   const addCategory = useFinanceStore((s) => s.addCategory);
   const deleteCategory = useFinanceStore((s) => s.deleteCategory);
-  const hydrate = useFinanceStore((s) => s.hydrate);
   const getUnsyncedCount = useFinanceStore((s) => s.getUnsyncedCount);
 
   const cloudUserEmail = usePreferencesStore((s) => s.cloudUserEmail);
   const setCloudSession = usePreferencesStore((s) => s.setCloudSession);
   const lastSyncedAt = usePreferencesStore((s) => s.lastSyncedAt);
-  const setLastSyncedAt = usePreferencesStore((s) => s.setLastSyncedAt);
   const telegramPairingCode = usePreferencesStore((s) => s.telegramPairingCode);
   const setTelegramPairingCode = usePreferencesStore(
     (s) => s.setTelegramPairingCode
@@ -67,8 +70,12 @@ export default function SettingsScreen() {
   const geminiApiKey = usePreferencesStore((s) => s.geminiApiKey);
   const setGeminiApiKey = usePreferencesStore((s) => s.setGeminiApiKey);
 
-  const [syncing, setSyncing] = React.useState(false);
+  const [syncing, setSyncing] = React.useState(() => isCloudSyncRunning());
   const [confirmSignOut, setConfirmSignOut] = React.useState(false);
+
+  React.useEffect(() => {
+    return subscribeCloudSyncState(setSyncing);
+  }, []);
 
   // Category Sheet
   const [catSheetOpen, setCatSheetOpen] = React.useState(false);
@@ -116,19 +123,17 @@ export default function SettingsScreen() {
       );
       return;
     }
-    setSyncing(true);
     try {
-      const user = await supabaseSyncAdapter.getCurrentUser();
-      if (!user) {
+      const report = await runCloudSync({ silent: false });
+      if (!report) {
         handleOpenAuth('signin');
         return;
       }
-      const report = await supabaseSyncAdapter.sync(user.id);
-      setLastSyncedAt(report.syncedAt);
-      await hydrate();
+      const deleteSummary =
+        report.pushedDeletes > 0 ? ` • Dihapus ${report.pushedDeletes}` : '';
       toast.success(
         'Sinkronisasi selesai',
-        `Terkirim ${report.pushedTransactions} transaksi & ${report.pushedWallets} dompet • Masuk ${report.pulledTransactions} transaksi`
+        `Terkirim ${report.pushedTransactions} transaksi & ${report.pushedWallets} dompet${deleteSummary} • Masuk ${report.pulledTransactions} transaksi`
       );
     } catch (err) {
       const msg =
@@ -138,8 +143,6 @@ export default function SettingsScreen() {
             ? String((err as { message: unknown }).message)
             : 'Cek koneksi internet Anda.';
       toast.error('Gagal sinkronisasi', msg);
-    } finally {
-      setSyncing(false);
     }
   };
 
@@ -230,12 +233,14 @@ export default function SettingsScreen() {
                 <CardTitle>Akun &amp; Cloud Sync</CardTitle>
               </View>
               <Badge variant={cloudUserEmail ? 'income' : 'outline'}>
-                <Text>{cloudUserEmail ? 'Terhubung' : 'Lokal'}</Text>
+                <Text>{cloudUserEmail ? 'Auto-Sync' : 'Lokal'}</Text>
               </Badge>
             </View>
             <CardDescription>
               {cloudUserEmail
-                ? `${cloudUserEmail} • ${unsyncedCount} menunggu sinkronisasi`
+                ? unsyncedCount > 0
+                  ? `${cloudUserEmail} • ${unsyncedCount} menunggu sinkronisasi otomatis`
+                  : `${cloudUserEmail} • Otomatis tersinkronisasi di belakang layar`
                 : 'Data tersimpan aman di perangkat. Masuk atau daftar untuk backup cloud & multi-perangkat.'}
             </CardDescription>
           </CardHeader>

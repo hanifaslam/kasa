@@ -22,7 +22,7 @@ additional_redirect_urls = ["exp://127.0.0.1:8081", "kasa://"]
 enable_signup = true
 
 [auth.email]
-enable_signup = true
+enabled = true
 enable_confirmations = false
 
 [functions.telegram-webhook]

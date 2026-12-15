@@ -1,0 +1,55 @@
+name: Publish EAS Update (Expo Go / OTA)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'app.json'
+      - 'package.json'
+      - 'yarn.lock'
+  workflow_dispatch:
+    inputs:
+      message:
+        description: 'Pesan update (opsional)'
+        required: false
+        default: 'Manual EAS Update publish'
+
+jobs:
+  eas-update:
+    name: Publish Update to EAS preview branch (iPhone Expo Go)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+
+      - name: Setup Expo & EAS CLI
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Verify code quality
+        run: |
+          yarn typecheck
+          yarn lint
+          yarn test
+
+      - name: Publish EAS Update (preview)
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MSG="${{ inputs.message }}"
+          else
+            MSG="$(git log -1 --pretty=%s)"
+          fi
+          eas update --branch preview --environment preview --message "$MSG" --non-interactive

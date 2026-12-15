@@ -6,6 +6,14 @@ export type TransactionType = 'EXPENSE' | 'INCOME' | 'TRANSFER';
 export type TransactionSource = 'APP' | 'TELEGRAM' | 'OCR';
 export type DebtBillType = 'DEBT' | 'RECEIVABLE' | 'BILL';
 export type DebtBillStatus = 'UNPAID' | 'PAID';
+export type SyncableTableName =
+  | 'wallets'
+  | 'categories'
+  | 'transactions'
+  | 'budgets'
+  | 'saving_goals'
+  | 'saving_goal_contributions'
+  | 'debts_and_bills';
 
 export const wallets = sqliteTable('wallets', {
   id: text('id').primaryKey(),
@@ -89,6 +97,13 @@ export const debtsAndBills = sqliteTable('debts_and_bills', {
   is_synced: integer('is_synced').notNull().default(0),
 });
 
+export const pendingDeletes = sqliteTable('pending_deletes', {
+  id: text('id').primaryKey(),
+  table_name: text('table_name').$type<SyncableTableName>().notNull(),
+  record_id: text('record_id').notNull(),
+  deleted_at: text('deleted_at').notNull(),
+});
+
 export type Wallet = typeof wallets.$inferSelect;
 export type NewWallet = typeof wallets.$inferInsert;
 
@@ -108,3 +123,5 @@ export type SavingGoalContribution = typeof savingGoalContributions.$inferSelect
 
 export type DebtOrBill = typeof debtsAndBills.$inferSelect;
 export type NewDebtOrBill = typeof debtsAndBills.$inferInsert;
+
+export type PendingDelete = typeof pendingDeletes.$inferSelect;

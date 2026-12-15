@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Modal, Pressable, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, View } from 'react-native';
 import { AlertTriangle, CheckCircle2, Info } from 'lucide-react-native';
 import { cn } from '@/lib/utils';
 import { Text } from '@/components/ui/text';
@@ -37,10 +37,11 @@ export function Dialog({
       animationType="fade"
       onRequestClose={() => onOpenChange(false)}
       statusBarTranslucent
+      navigationBarTranslucent
     >
       <View className="flex-1 items-center justify-center bg-black/80 px-6">
         <Pressable
-          className="absolute inset-0"
+          style={StyleSheet.absoluteFill}
           onPress={() => onOpenChange(false)}
         />
         <View

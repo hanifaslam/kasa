@@ -4,6 +4,12 @@
     "slug": "kasa",
     "scheme": "kasa",
     "version": "1.0.2",
+    "runtimeVersion": {
+      "policy": "sdkVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/78b407a1-524a-4af1-8a69-e0387f36b3b4"
+    },
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",

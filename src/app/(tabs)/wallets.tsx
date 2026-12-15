@@ -1,5 +1,11 @@
 import * as React from 'react';
-import { Pressable, ScrollView, TouchableOpacity, View } from 'react-native';
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Plus,
@@ -8,10 +14,12 @@ import {
   Smartphone,
   Pencil,
   Trash2,
+  AlertTriangle,
 } from 'lucide-react-native';
 import type { Wallet, WalletType } from '@/db/schema';
 import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
+import { runCloudSync } from '@/services/autoSync';
 import { computeTotalBalance } from '@/lib/finance';
 import { formatIDR, parseNumberInput } from '@/lib/format';
 import { THEME } from '@/lib/theme';
@@ -21,7 +29,6 @@ import { Button } from '@/components/ui/button';
 import { CurrencyInput, Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { Sheet } from '@/components/ui/sheet';
-import { Dialog } from '@/components/ui/dialog';
 import { toast } from '@/components/ui/toast';
 import { TransactionRow } from '@/components/finance/transaction-row';
 
@@ -55,8 +62,11 @@ export default function WalletsScreen() {
   const addWallet = useFinanceStore((s) => s.addWallet);
   const updateWallet = useFinanceStore((s) => s.updateWallet);
   const deleteWallet = useFinanceStore((s) => s.deleteWallet);
+  const hydrate = useFinanceStore((s) => s.hydrate);
   const hideBalance = usePreferencesStore((s) => s.hideBalance);
+  const cloudUserEmail = usePreferencesStore((s) => s.cloudUserEmail);
 
+  const [refreshing, setRefreshing] = React.useState(false);
   const [formVisible, setFormVisible] = React.useState(false);
   const [editingWallet, setEditingWallet] = React.useState<Wallet | null>(null);
   const [name, setName] = React.useState('');
@@ -91,6 +101,7 @@ export default function WalletsScreen() {
   }, [selectedWallet, transactions]);
 
   const openCreate = () => {
+    setConfirmDeleteOpen(false);
     setEditingWallet(null);
     setName('');
     setNameError(null);
@@ -100,6 +111,7 @@ export default function WalletsScreen() {
   };
 
   const openEdit = (w: Wallet) => {
+    setConfirmDeleteOpen(false);
     setSelectedWallet(null);
     setEditingWallet(w);
     setName(w.name);
@@ -107,6 +119,11 @@ export default function WalletsScreen() {
     setType(w.type);
     setBalanceInput(w.balance > 0 ? String(Math.round(w.balance)) : '');
     setFormVisible(true);
+  };
+
+  const handleCloseForm = () => {
+    setConfirmDeleteOpen(false);
+    setFormVisible(false);
   };
 
   const handleSave = async () => {
@@ -139,12 +156,34 @@ export default function WalletsScreen() {
     toast.success('Dompet dihapus', `"${editingWallet.name}" berhasil dihapus.`);
   };
 
+  const handlePullRefresh = async () => {
+    setRefreshing(true);
+    try {
+      if (cloudUserEmail) {
+        await runCloudSync({ silent: true });
+      } else {
+        await hydrate();
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 120 }}
         className="flex-1 px-4"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handlePullRefresh}
+            tintColor={THEME.foreground}
+            colors={[THEME.foreground]}
+            progressBackgroundColor={THEME.card}
+          />
+        }
       >
         {/* Header */}
         <View className="flex-row items-center justify-between py-4">
@@ -233,7 +272,7 @@ export default function WalletsScreen() {
       {/* Add / Edit Wallet Sheet */}
       <Sheet
         visible={formVisible}
-        onClose={() => setFormVisible(false)}
+        onClose={handleCloseForm}
         title={editingWallet ? 'Edit Dompet' : 'Dompet Baru'}
       >
         <View className="gap-4">
@@ -289,49 +328,56 @@ export default function WalletsScreen() {
           </Button>
 
           {editingWallet ? (
-            <Button
-              variant="destructive"
-              onPress={() => setConfirmDeleteOpen(true)}
-            >
-              <View className="flex-row items-center gap-2">
-                <Trash2 size={14} color={THEME.expense} />
-                <Text className="text-sm font-semibold text-expense">
-                  Hapus Dompet
-                </Text>
+            confirmDeleteOpen ? (
+              <View className="rounded-xl border border-expense/35 bg-expense/10 p-4">
+                <View className="flex-row items-start gap-3">
+                  <View className="mt-0.5 h-8 w-8 items-center justify-center rounded-full border border-expense/30 bg-expense/15">
+                    <AlertTriangle size={15} color={THEME.expense} strokeWidth={2} />
+                  </View>
+                  <View className="flex-1">
+                    <Text className="text-sm font-semibold text-foreground">
+                      Hapus dompet &ldquo;{editingWallet.name}&rdquo;?
+                    </Text>
+                    <Text className="mt-0.5 text-xs leading-5 text-muted-foreground">
+                      Dompet hanya bisa dihapus jika belum memiliki riwayat transaksi.
+                    </Text>
+                  </View>
+                </View>
+                <View className="mt-4 flex-row gap-2.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="flex-1"
+                    onPress={() => setConfirmDeleteOpen(false)}
+                  >
+                    <Text>Batal</Text>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="flex-1"
+                    onPress={handleConfirmDelete}
+                  >
+                    <Text>Ya, Hapus</Text>
+                  </Button>
+                </View>
               </View>
-            </Button>
+            ) : (
+              <Button
+                variant="destructive"
+                onPress={() => setConfirmDeleteOpen(true)}
+              >
+                <View className="flex-row items-center gap-2">
+                  <Trash2 size={14} color={THEME.expense} />
+                  <Text className="text-sm font-semibold text-expense">
+                    Hapus Dompet
+                  </Text>
+                </View>
+              </Button>
+            )
           ) : null}
         </View>
       </Sheet>
-
-      {/* Delete Wallet Confirmation */}
-      <Dialog
-        open={confirmDeleteOpen}
-        onOpenChange={setConfirmDeleteOpen}
-        tone="destructive"
-        title={`Hapus dompet "${editingWallet?.name ?? ''}"?`}
-        description="Dompet hanya bisa dihapus jika belum memiliki riwayat transaksi."
-        footer={
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="flex-1"
-              onPress={() => setConfirmDeleteOpen(false)}
-            >
-              <Text>Batal</Text>
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              className="flex-1"
-              onPress={handleConfirmDelete}
-            >
-              <Text>Hapus</Text>
-            </Button>
-          </>
-        }
-      />
 
       {/* Wallet Mutation Ledger Sheet */}
       <Sheet

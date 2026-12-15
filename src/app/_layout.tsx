@@ -1,7 +1,7 @@
 import '../global.css';
 
 import * as React from 'react';
-import { View } from 'react-native';
+import { AppState, View } from 'react-native';
 import { Stack, router, useRootNavigationState, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
@@ -12,6 +12,7 @@ import { ToastHost } from '@/components/ui/toast';
 import { AnimatedSplash } from '@/components/ui/animated-splash';
 import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
+import { runCloudSync } from '@/services/autoSync';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
 import { THEME } from '@/lib/theme';
@@ -76,6 +77,28 @@ export default function RootLayout() {
   ]);
 
   const appReady = isReady && hasHydratedPrefs;
+
+  // Silent background auto-sync on startup and whenever returning from background (e.g. from Telegram)
+  React.useEffect(() => {
+    if (!appReady || !cloudUserEmail) return;
+
+    void runCloudSync({ silent: true });
+
+    let prevState = AppState.currentState;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (
+        (prevState === 'background' || prevState === 'inactive') &&
+        nextState === 'active'
+      ) {
+        void runCloudSync({ silent: true });
+      }
+      prevState = nextState;
+    });
+
+    return () => {
+      sub.remove();
+    };
+  }, [appReady, cloudUserEmail]);
 
   const handleSplashFinish = React.useCallback(() => {
     setSplashDone(true);

@@ -20,34 +20,127 @@ async function sendTelegramMessage(chatId: number, text: string) {
   });
 }
 
+const GEMINI_MODEL = 'gemini-flash-latest';
+
+const INCOME_KEYWORDS = [
+  'gaji', 'gajian', 'bonus', 'thr', 'freelance', 'proyek',
+  'dividen', 'cashback', 'refund', 'hadiah', 'pemasukan', 'masuk', 'terima',
+];
+const TRANSFER_KEYWORDS = ['transfer', 'tf', 'pindah', 'topup', 'top up', 'isi saldo'];
+
+function parseLocalFallback(
+  message: string,
+  wallets: Array<{ id: string; name: string; type: string }>,
+  categories: Array<{ id: string; name: string; type: string }>
+) {
+  const lower = message.toLowerCase();
+
+  let amount = 0;
+  const unitMatch = lower.match(/(?:rp\.?\s*)?(\d+(?:[.,]\d+)?)\s*(juta|jt|ribu|rb|k)\b/i);
+  if (unitMatch) {
+    const val = Number.parseFloat(unitMatch[1].replace(',', '.'));
+    const unit = unitMatch[2].toLowerCase();
+    if (!Number.isNaN(val)) {
+      amount = unit === 'jt' || unit === 'juta' ? Math.round(val * 1_000_000) : Math.round(val * 1_000);
+    }
+  } else {
+    const plainMatch = lower.match(/(?:rp\.?\s*)?(\d{1,3}(?:\.\d{3})+|\d{4,})\b/i);
+    if (plainMatch) {
+      amount = Number.parseInt(plainMatch[1].replace(/\./g, ''), 10) || 0;
+    }
+  }
+
+  let type: 'EXPENSE' | 'INCOME' | 'TRANSFER' = 'EXPENSE';
+  if (TRANSFER_KEYWORDS.some((kw) => lower.includes(kw))) type = 'TRANSFER';
+  else if (INCOME_KEYWORDS.some((kw) => lower.includes(kw))) type = 'INCOME';
+
+  const matchedWallet =
+    wallets.find((w) => lower.includes(w.name.toLowerCase())) ??
+    (lower.includes('qris') || lower.includes('gopay') || lower.includes('ovo') || lower.includes('dana')
+      ? wallets.find((w) => w.type === 'EWALLET')
+      : undefined) ??
+    (lower.includes('bca') || lower.includes('mandiri') || lower.includes('bri') || lower.includes('bni')
+      ? wallets.find((w) => w.type === 'BANK')
+      : undefined) ??
+    (lower.includes('tunai') || lower.includes('cash')
+      ? wallets.find((w) => w.type === 'CASH')
+      : undefined) ??
+    wallets[0];
+
+  const matchedCategory = categories.find(
+    (c) => c.type === type && lower.includes(c.name.toLowerCase())
+  );
+
+  const note = message
+    .replace(/(?:rp\.?\s*)?\d+(?:[.,]\d+)?\s*(?:juta|jt|ribu|rb|k)\b/gi, '')
+    .replace(/(?:rp\.?\s*)?\d{1,3}(?:\.\d{3})+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    type,
+    amount,
+    wallet_id: matchedWallet?.id ?? null,
+    to_wallet_id: null,
+    category_id: matchedCategory?.id ?? null,
+    note: note || message,
+  };
+}
+
 async function parseWithGemini(
   message: string,
   wallets: Array<{ id: string; name: string; type: string }>,
   categories: Array<{ id: string; name: string; type: string }>
 ) {
-  const prompt = `Parser transaksi keuangan Indonesia untuk Kasa. Kembalikan JSON ketat:
+  const fallback = parseLocalFallback(message, wallets, categories);
+  if (!GEMINI_API_KEY) return fallback;
+
+  try {
+    const prompt = `Parser transaksi keuangan Indonesia untuk Kasa. Kembalikan JSON ketat tanpa markdown:
 {"type":"EXPENSE"|"INCOME"|"TRANSFER","amount":number,"wallet_id":string|null,"to_wallet_id":string|null,"category_id":string|null,"note":string}
 Dompet: ${wallets.map((w) => `${w.id}:${w.name}(${w.type})`).join(', ')}
 Kategori: ${categories.map((c) => `${c.id}:${c.name}(${c.type})`).join(', ')}
 Pesan: "${message}"`;
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': GEMINI_API_KEY,
         },
-      }),
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+          },
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      console.error('Gemini API HTTP error:', res.status, await res.text());
+      return fallback;
     }
-  );
-  const data = await res.json();
-  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
-  return JSON.parse(raw);
+
+    const data = await res.json();
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
+    const parsed = JSON.parse(raw);
+
+    return {
+      type: parsed.type === 'INCOME' || parsed.type === 'TRANSFER' ? parsed.type : fallback.type,
+      amount: Math.round(Number(parsed.amount) || 0) || fallback.amount,
+      wallet_id: wallets.some((w) => w.id === parsed.wallet_id) ? parsed.wallet_id : fallback.wallet_id,
+      to_wallet_id: wallets.some((w) => w.id === parsed.to_wallet_id) ? parsed.to_wallet_id : null,
+      category_id: categories.some((c) => c.id === parsed.category_id) ? parsed.category_id : fallback.category_id,
+      note: typeof parsed.note === 'string' && parsed.note.trim() ? parsed.note.trim() : fallback.note,
+    };
+  } catch (err) {
+    console.error('Gemini parse error, using local fallback:', err);
+    return fallback;
+  }
 }
 
 Deno.serve(async (req) => {
@@ -58,6 +151,14 @@ Deno.serve(async (req) => {
     const text: string | undefined = msg?.text?.trim();
 
     if (!chatId || !text) {
+      return new Response('ok', { status: 200 });
+    }
+
+    if (text === '/start' || text === '/help') {
+      await sendTelegramMessage(
+        chatId,
+        'Halo! Ini *Kasa Bot*.\n\n1. Buka aplikasi Kasa → Pengaturan → Pairing Telegram Bot → buat kode 6 digit.\n2. Kirim `/pair <kode>` di chat ini.\n3. Setelah tertaut, langsung kirim transaksi seperti:\n• `kopi kenangan 22rb qris`\n• `makan siang 35rb gopay`\n• `gajian 5jt bca`'
+      );
       return new Response('ok', { status: 200 });
     }
 

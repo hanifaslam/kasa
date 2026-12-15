@@ -96,6 +96,13 @@ export function initializeSchema(): void {
       updated_at TEXT NOT NULL,
       is_synced INTEGER NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS pending_deletes (
+      id TEXT PRIMARY KEY NOT NULL,
+      table_name TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      deleted_at TEXT NOT NULL
+    );
   `);
 
   initialized = true;
