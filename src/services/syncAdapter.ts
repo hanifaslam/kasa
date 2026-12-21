@@ -23,6 +23,7 @@ export interface SyncReport {
   pulledCategories: number;
   pulledTransactions: number;
   pulledTelegramTx: number;
+  pulledEmailTx: number;
   syncedAt: string;
 }
 

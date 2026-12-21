@@ -3,7 +3,7 @@ import { sqliteTable, text, real, integer } from 'drizzle-orm/sqlite-core';
 export type WalletType = 'CASH' | 'BANK' | 'EWALLET';
 export type CategoryType = 'EXPENSE' | 'INCOME';
 export type TransactionType = 'EXPENSE' | 'INCOME' | 'TRANSFER';
-export type TransactionSource = 'APP' | 'TELEGRAM' | 'OCR';
+export type TransactionSource = 'APP' | 'TELEGRAM' | 'OCR' | 'EMAIL';
 export type DebtBillType = 'DEBT' | 'RECEIVABLE' | 'BILL';
 export type DebtBillStatus = 'UNPAID' | 'PAID';
 export type SyncableTableName =

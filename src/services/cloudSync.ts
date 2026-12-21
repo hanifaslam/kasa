@@ -671,6 +671,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
   let pulledCategories = 0;
   let pulledTransactions = 0;
   let pulledTelegramTx = 0;
+  let pulledEmailTx = 0;
 
   const [
     { data: remoteWallets, error: wErr },
@@ -799,9 +800,9 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
         is_synced: 1,
       });
 
-      // Telegram Bot inserts directly into transactions queue without modifying wallet balance.
+      // Telegram Bot and Email Webhook insert directly into transactions queue without modifying wallet balance.
       // Skip applying delta if the wallet balance we just pulled from remote already reflects this tx.
-      if (row.source === 'TELEGRAM') {
+      if (row.source === 'TELEGRAM' || row.source === 'EMAIL') {
         const walletUpdatedMs = remoteWalletUpdatedAtMs.get(row.wallet_id) ?? 0;
         const txCreatedMs = toTimestampMs(row.created_at);
         const alreadyAppliedOnRemote =
@@ -826,7 +827,11 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
               .where(eq(wallets.id, wId));
           }
         }
-        pulledTelegramTx += 1;
+        if (row.source === 'EMAIL') {
+          pulledEmailTx += 1;
+        } else {
+          pulledTelegramTx += 1;
+        }
       }
       pulledTransactions += 1;
     }
@@ -954,6 +959,7 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
     pulledCategories,
     pulledTransactions,
     pulledTelegramTx,
+    pulledEmailTx,
     syncedAt: new Date().toISOString(),
   };
 }

@@ -49,7 +49,7 @@ create table if not exists public.transactions (
   category_id uuid references public.categories(id) on delete set null,
   note text,
   date timestamptz not null,
-  source text not null default 'APP' check (source in ('APP', 'TELEGRAM', 'OCR')),
+  source text not null default 'APP' check (source in ('APP', 'TELEGRAM', 'OCR', 'EMAIL')),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

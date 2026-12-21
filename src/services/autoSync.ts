@@ -1,5 +1,6 @@
 import { supabaseSyncAdapter, type SyncReport } from '@/services/cloudSync';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
+import { toast } from '@/components/ui/toast';
 
 type SyncListener = (syncing: boolean) => void;
 
@@ -73,6 +74,21 @@ export async function runCloudSync(
 
       if (hydrateCallback) {
         await hydrateCallback();
+      }
+
+      if (silent && report.pulledTransactions > 0) {
+        const sources: string[] = [];
+        if (report.pulledEmailTx > 0) {
+          sources.push(`${report.pulledEmailTx} dari Email BCA`);
+        }
+        if (report.pulledTelegramTx > 0) {
+          sources.push(`${report.pulledTelegramTx} dari Telegram`);
+        }
+        const detail =
+          sources.length > 0
+            ? sources.join(' • ')
+            : `${report.pulledTransactions} transaksi baru disinkronkan.`;
+        toast.success('Catatan baru masuk', detail);
       }
 
       return report;

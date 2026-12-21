@@ -10,6 +10,20 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+const inFlightMessageKeys = new Set<string>();
+
+async function deterministicTelegramTxId(
+  userId: string,
+  chatId: number,
+  messageId: number
+): Promise<string> {
+  const input = new TextEncoder().encode(`telegram:${userId}:${chatId}:${messageId}`);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', input));
+  hash[6] = (hash[6] & 0x0f) | 0x40;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = Array.from(hash.slice(0, 16), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 async function sendTelegramMessage(chatId: number, text: string) {
   if (!TELEGRAM_BOT_TOKEN) return;
@@ -154,6 +168,7 @@ Pesan: "${message}"`;
       `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
       {
         method: 'POST',
+        signal: AbortSignal.timeout(7000),
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': GEMINI_API_KEY,
@@ -205,6 +220,7 @@ Deno.serve(async (req) => {
     const update = await req.json();
     const msg = update?.message;
     const chatId: number | undefined = msg?.chat?.id;
+    const messageId: number | undefined = msg?.message_id;
     const text: string | undefined = msg?.text?.trim();
 
     if (!chatId || !text) {
@@ -275,55 +291,92 @@ Deno.serve(async (req) => {
       return new Response('ok', { status: 200 });
     }
 
-    const [{ data: userWallets }, { data: userCategories }] = await Promise.all([
-      supabase.from('wallets').select('id, name, type').eq('user_id', link.user_id),
-      supabase.from('categories').select('id, name, type').eq('user_id', link.user_id),
-    ]);
-
-    const parsed = await parseWithGemini(
-      text,
-      userWallets ?? [],
-      userCategories ?? []
-    );
-
-    const amount = Math.round(Number(parsed.amount) || 0);
-    const walletId = parsed.wallet_id || userWallets?.[0]?.id;
-
-    if (amount <= 0 || !walletId) {
-      await sendTelegramMessage(
-        chatId,
-        'Nominal tidak terbaca. Contoh format: `makan siang 13k bca`'
-      );
-      return new Response('ok', { status: 200 });
+    const dedupeKey = messageId ? `${chatId}:${messageId}` : null;
+    if (dedupeKey) {
+      if (inFlightMessageKeys.has(dedupeKey)) {
+        return new Response('ok', { status: 200 });
+      }
+      inFlightMessageKeys.add(dedupeKey);
     }
 
-    const now = new Date().toISOString();
-    await supabase.from('transactions').insert({
-      id: crypto.randomUUID(),
-      user_id: link.user_id,
-      type: parsed.type === 'INCOME' || parsed.type === 'TRANSFER' ? parsed.type : 'EXPENSE',
-      amount,
-      wallet_id: walletId,
-      to_wallet_id: parsed.to_wallet_id ?? null,
-      category_id: parsed.category_id ?? null,
-      note: parsed.note || text,
-      date: now,
-      source: 'TELEGRAM',
-      created_at: now,
-      updated_at: now,
-    });
+    try {
+      const txId = messageId
+        ? await deterministicTelegramTxId(link.user_id, chatId, messageId)
+        : crypto.randomUUID();
 
-    const walletName =
-      userWallets?.find((w) => w.id === walletId)?.name ?? 'Dompet';
-    const categoryName = parsed.category_id
-      ? userCategories?.find((c) => c.id === parsed.category_id)?.name
-      : null;
-    await sendTelegramMessage(
-      chatId,
-      `Tercatat: *${parsed.note || text}*\nNominal: *Rp${amount.toLocaleString('id-ID')}*\nDompet: ${walletName}${categoryName ? `\nKategori: ${categoryName}` : ''}`
-    );
+      if (messageId) {
+        const { data: existingTx } = await supabase
+          .from('transactions')
+          .select('id')
+          .eq('id', txId)
+          .maybeSingle();
+        if (existingTx) {
+          return new Response('ok', { status: 200 });
+        }
+      }
 
-    return new Response('ok', { status: 200 });
+      const [{ data: userWallets }, { data: userCategories }] = await Promise.all([
+        supabase.from('wallets').select('id, name, type').eq('user_id', link.user_id),
+        supabase.from('categories').select('id, name, type').eq('user_id', link.user_id),
+      ]);
+
+      const parsed = await parseWithGemini(
+        text,
+        userWallets ?? [],
+        userCategories ?? []
+      );
+
+      const amount = Math.round(Number(parsed.amount) || 0);
+      const walletId = parsed.wallet_id || userWallets?.[0]?.id;
+
+      if (amount <= 0 || !walletId) {
+        await sendTelegramMessage(
+          chatId,
+          'Nominal tidak terbaca. Contoh format: `makan siang 13k bca`'
+        );
+        return new Response('ok', { status: 200 });
+      }
+
+      const now = new Date().toISOString();
+      const { error: insertErr } = await supabase.from('transactions').insert({
+        id: txId,
+        user_id: link.user_id,
+        type: parsed.type === 'INCOME' || parsed.type === 'TRANSFER' ? parsed.type : 'EXPENSE',
+        amount,
+        wallet_id: walletId,
+        to_wallet_id: parsed.to_wallet_id ?? null,
+        category_id: parsed.category_id ?? null,
+        note: parsed.note || text,
+        date: now,
+        source: 'TELEGRAM',
+        created_at: now,
+        updated_at: now,
+      });
+
+      // Ignore duplicate webhook retries that hit Postgres PK constraint concurrently
+      if (insertErr) {
+        if (insertErr.code === '23505') {
+          return new Response('ok', { status: 200 });
+        }
+        throw insertErr;
+      }
+
+      const walletName =
+        userWallets?.find((w) => w.id === walletId)?.name ?? 'Dompet';
+      const categoryName = parsed.category_id
+        ? userCategories?.find((c) => c.id === parsed.category_id)?.name
+        : null;
+      await sendTelegramMessage(
+        chatId,
+        `Tercatat: *${parsed.note || text}*\nNominal: *Rp${amount.toLocaleString('id-ID')}*\nDompet: ${walletName}${categoryName ? `\nKategori: ${categoryName}` : ''}`
+      );
+
+      return new Response('ok', { status: 200 });
+    } finally {
+      if (dedupeKey) {
+        inFlightMessageKeys.delete(dedupeKey);
+      }
+    }
   } catch (err) {
     console.error('Telegram webhook error:', err);
     return new Response('ok', { status: 200 });

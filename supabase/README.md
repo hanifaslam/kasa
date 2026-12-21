@@ -26,13 +26,21 @@ Kasa dirancang **zero vendor lock-in**: Supabase digunakan sebagai PostgreSQL ma
 5. *(Opsional — Telegram Bot)* Deploy Edge Function:
    ```bash
    npx supabase secrets set TELEGRAM_BOT_TOKEN=<TOKEN_BOT> GEMINI_API_KEY=<GEMINI_KEY>
-   npx supabase functions deploy telegram-webhook
+   npx supabase functions deploy telegram-webhook --no-verify-jwt
    ```
    Lalu set webhook Telegram:
    ```bash
    curl "https://api.telegram.org/bot<TOKEN_BOT>/setWebhook?url=https://<PROJECT_REF>.supabase.co/functions/v1/telegram-webhook"
    ```
-6. Restart Expo (`npx expo start -c`), lalu buka **Pengaturan → Cloud Sync** di aplikasi Kasa untuk Daftar / Masuk dan Sync.
+6. *(Opsional — Auto-Catat Notifikasi Email BCA via Gmail)*:
+   - Jalankan `supabase/migrations/0003_email_source.sql` di **SQL Editor** Supabase.
+   - Set secret dan deploy Edge Function `email-webhook`:
+     ```bash
+     npx supabase secrets set EMAIL_WEBHOOK_SECRET="<SECRET_ACAK_KAMU>"
+     npx supabase functions deploy email-webhook --no-verify-jwt
+     ```
+   - Buka [script.google.com](https://script.google.com) dengan akun Gmail yang menerima email BCA → buat project baru → paste isi [supabase/scripts/gmail-bca-apps-script.js](./scripts/gmail-bca-apps-script.js) → isi `WEBHOOK_SECRET` dan `KASA_USER_EMAIL` → tambahkan Time-driven Trigger setiap 5 menit untuk fungsi `syncBcaEmailsToKasa`.
+7. Restart Expo (`npx expo start -c`), lalu buka **Pengaturan → Cloud Sync** di aplikasi Kasa untuk Daftar / Masuk dan Sync.
 
 ---
 
