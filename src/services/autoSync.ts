@@ -1,4 +1,5 @@
 import { supabaseSyncAdapter, type SyncReport } from '@/services/cloudSync';
+import { registerAndSyncPushToken } from '@/services/notifications';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { toast } from '@/components/ui/toast';
 
@@ -68,6 +69,8 @@ export async function runCloudSync(
       if (!user) {
         return null;
       }
+
+      void registerAndSyncPushToken(user.id);
 
       const report = await supabaseSyncAdapter.sync(user.id);
       usePreferencesStore.getState().setLastSyncedAt(report.syncedAt);

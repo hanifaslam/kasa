@@ -371,6 +371,38 @@ Deno.serve(async (req) => {
         `Tercatat: *${parsed.note || text}*\nNominal: *Rp${amount.toLocaleString('id-ID')}*\nDompet: ${walletName}${categoryName ? `\nKategori: ${categoryName}` : ''}`
       );
 
+      // Also notify registered Kasa mobile devices via Expo Push Notification (Android APK)
+      try {
+        const { data: pushRows } = await supabase
+          .from('user_push_tokens')
+          .select('token')
+          .eq('user_id', link.user_id);
+
+        if (pushRows && pushRows.length > 0) {
+          const sign = parsed.type === 'INCOME' ? '+' : parsed.type === 'TRANSFER' ? '' : '-';
+          await fetch('https://exp.host/--/api/v2/push/send', {
+            method: 'POST',
+            signal: AbortSignal.timeout(5000),
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify(
+              pushRows.map((p) => ({
+                to: p.token,
+                sound: 'default',
+                channelId: 'transactions',
+                title: 'Kasa • Tercatat dari Telegram',
+                body: `${parsed.note || text} • ${sign}Rp${amount.toLocaleString('id-ID')} (${walletName})`,
+                data: { source: 'TELEGRAM', transactionId: txId },
+              }))
+            ),
+          });
+        }
+      } catch (pushErr) {
+        console.error('Expo push notification error (non-fatal):', pushErr);
+      }
+
       return new Response('ok', { status: 200 });
     } finally {
       if (dedupeKey) {
