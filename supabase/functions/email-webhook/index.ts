@@ -295,6 +295,7 @@ Deno.serve(async (req) => {
             pushRows.map((p) => ({
               to: p.token,
               sound: 'default',
+              priority: 'high',
               channelId: 'transactions',
               title: 'Kasa • Tercatat dari Email BCA',
               body: `${parsed.note} • ${sign}Rp${parsed.amount.toLocaleString('id-ID')} (${walletName})`,
