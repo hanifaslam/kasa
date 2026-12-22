@@ -14,6 +14,7 @@ interface TransactionRowProps {
   wallet?: Wallet;
   toWallet?: Wallet;
   hideBalance?: boolean;
+  sentToPaddock?: boolean;
   onPress?: (tx: Transaction) => void;
 }
 
@@ -23,6 +24,7 @@ export const TransactionRow = React.memo(function TransactionRow({
   wallet,
   toWallet,
   hideBalance = false,
+  sentToPaddock = false,
   onPress,
 }: TransactionRowProps) {
   const isIncome = transaction.type === 'INCOME';
@@ -79,6 +81,13 @@ export const TransactionRow = React.memo(function TransactionRow({
               <Badge variant="outline" className="px-1.5 py-0">
                 <Text className="text-[9px] uppercase tracking-wider text-muted-foreground">
                   {transaction.source}
+                </Text>
+              </Badge>
+            ) : null}
+            {sentToPaddock ? (
+              <Badge variant="income" className="px-1.5 py-0">
+                <Text className="text-[9px] uppercase tracking-wider">
+                  Paddock
                 </Text>
               </Badge>
             ) : null}

@@ -15,6 +15,7 @@ import {
   UserCircle2,
   AlertTriangle,
   Fuel,
+  CheckCircle2,
 } from 'lucide-react-native';
 import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
@@ -86,6 +87,13 @@ export default function HomeScreen() {
   const selectedMonth = usePreferencesStore((s) => s.selectedMonth);
   const setSelectedMonth = usePreferencesStore((s) => s.setSelectedMonth);
   const cloudUserEmail = usePreferencesStore((s) => s.cloudUserEmail);
+  const paddockSentTxIds = usePreferencesStore((s) => s.paddockSentTxIds);
+  const markSentToPaddock = usePreferencesStore((s) => s.markSentToPaddock);
+
+  const paddockSentSet = React.useMemo(
+    () => new Set(paddockSentTxIds),
+    [paddockSentTxIds]
+  );
 
   const [selectedTx, setSelectedTx] = React.useState<Transaction | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
@@ -194,8 +202,12 @@ export default function HomeScreen() {
     );
   }, [selectedTx, selectedTxCategoryName]);
 
+  const isSelectedTxSentToPaddock = selectedTx
+    ? paddockSentSet.has(selectedTx.id)
+    : false;
+
   const handleOpenInPaddock = async () => {
-    if (!selectedTx) return;
+    if (!selectedTx || isSelectedTxSentToPaddock) return;
     const dateKey = toISODateKey(selectedTx.date);
     const url =
       `paddock://fuel/add?totalCost=${encodeURIComponent(String(Math.round(selectedTx.amount)))}` +
@@ -203,6 +215,7 @@ export default function HomeScreen() {
       `&notes=${encodeURIComponent(selectedTx.note || 'Isi BBM')}`;
     try {
       await Linking.openURL(url);
+      markSentToPaddock(selectedTx.id);
     } catch {
       toast.info(
         'Paddock tidak ditemukan',
@@ -483,6 +496,7 @@ export default function HomeScreen() {
                               : undefined
                           }
                           hideBalance={hideBalance}
+                          sentToPaddock={paddockSentSet.has(tx.id)}
                           onPress={handleSelectTx}
                         />
                         {idx < group.items.length - 1 ? <Separator /> : null}
@@ -567,11 +581,21 @@ export default function HomeScreen() {
             </View>
 
             {canSendToPaddock ? (
-              <Button variant="secondary" onPress={handleOpenInPaddock}>
+              <Button
+                variant="secondary"
+                disabled={isSelectedTxSentToPaddock}
+                onPress={handleOpenInPaddock}
+              >
                 <View className="flex-row items-center gap-2">
-                  <Fuel size={15} color={THEME.foreground} />
+                  {isSelectedTxSentToPaddock ? (
+                    <CheckCircle2 size={15} color={THEME.income} />
+                  ) : (
+                    <Fuel size={15} color={THEME.foreground} />
+                  )}
                   <Text className="text-sm font-semibold text-foreground">
-                    Catat BBM ke Paddock
+                    {isSelectedTxSentToPaddock
+                      ? 'Sudah Dikirim ke Paddock'
+                      : 'Catat BBM ke Paddock'}
                   </Text>
                 </View>
               </Button>

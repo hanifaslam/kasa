@@ -15,6 +15,7 @@ interface PreferencesState {
   telegramPairingCode: string | null;
   telegramPairedUsername: string | null;
   geminiApiKey: string;
+  paddockSentTxIds: string[];
 
   setHasHydrated: (hydrated: boolean) => void;
   setHasCompletedOnboarding: (done: boolean) => void;
@@ -26,6 +27,7 @@ interface PreferencesState {
   setTelegramPairingCode: (code: string | null) => void;
   setTelegramPairedUsername: (username: string | null) => void;
   setGeminiApiKey: (key: string) => void;
+  markSentToPaddock: (txId: string) => void;
 }
 
 export const usePreferencesStore = create<PreferencesState>()(
@@ -41,6 +43,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       telegramPairingCode: null,
       telegramPairedUsername: null,
       geminiApiKey: '',
+      paddockSentTxIds: [],
 
       setHasHydrated: (hasHydrated) => set({ hasHydrated }),
       setHasCompletedOnboarding: (hasCompletedOnboarding) =>
@@ -56,6 +59,13 @@ export const usePreferencesStore = create<PreferencesState>()(
       setTelegramPairedUsername: (telegramPairedUsername) =>
         set({ telegramPairedUsername }),
       setGeminiApiKey: (geminiApiKey) => set({ geminiApiKey }),
+      markSentToPaddock: (txId) =>
+        set((state) => {
+          if (state.paddockSentTxIds.includes(txId)) return state;
+          return {
+            paddockSentTxIds: [...state.paddockSentTxIds, txId].slice(-500),
+          };
+        }),
     }),
     {
       name: 'kasa-preferences-v1',
@@ -70,6 +80,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         telegramPairingCode: state.telegramPairingCode,
         telegramPairedUsername: state.telegramPairedUsername,
         geminiApiKey: state.geminiApiKey,
+        paddockSentTxIds: state.paddockSentTxIds,
       }),
       onRehydrateStorage: () => (state) => {
         state?.setHasHydrated(true);
