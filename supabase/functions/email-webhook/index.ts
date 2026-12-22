@@ -80,22 +80,25 @@ function extractBankAmount(text: string): number {
 }
 
 const CATEGORY_KEYWORDS: Record<string, RegExp> = {
-  makan: /makan|resto|warung|warteg|cafe|bakmi|ayam|mie|sate|gofood|grabfood|shopeefood/i,
-  'kopi & jajan': /kopi|coffee|kenangan|fore|starbucks|janji jiwa|boba|jajan|snack|bakery|roti/i,
-  transport: /gojek|grab|maxim|bluebird|bensin|pertamina|shell|spbu|parkir|tol|kai|mrt|krl|tiket/i,
-  belanja: /indomaret|alfamart|alfamidi|supermarket|hypermarket|shopee|tokopedia|lazada|blibli|uniqlo|mall/i,
-  tagihan: /pln|listrik|pdam|telkom|indihome|biznet|myrepublic|xl|telkomsel|indosat|spotify|netflix|youtube|apple/i,
-  hiburan: /xxi|cinema|cgv|cinepolis|bioskop|steam|playstation|nintendo|game|tix/i,
-  kesehatan: /apotek|kimia farma|k24|halodoc|rumah sakit|rs |klinik|dokter|gym|fitness/i,
-  pendidikan: /gramedia|buku|udemy|coursera|kampus|spp|kursus/i,
-  gaji: /gaji|payroll|salary|thr|bonus/i,
-  investasi: /bibit|bareksa|stockbit|ajaib|reksadana|dividen/i,
+  makan: /makan|resto|restaurant|warung|warteg|cafe|bistro|bakmi|ayam|mie|gacoan|sate|soto|bakso|padang|hokben|solaria|kfc|mcd|mcdonald|burger|pizza|richese|yoshinoya|marugame|sushi|ramen|gofood|grabfood|shopeefood|catering|kuliner/i,
+  'kopi & jajan': /kopi|coffee|kenangan|fore|starbucks|janji jiwa|tuku|point coffee|tomoro|chatime|mixue|haus|boba|tea|teh|jajan|snack|bakery|roti|breadtalk|mako|holland|kue|gelato|ice cream/i,
+  transport: /gojek|grab|maxim|indrive|bluebird|taxi|bensin|pertamina|mypertamina|shell|bp |vivo|spbu|parkir|tol|etoll|flazz|kai|whoosh|mrt|lrt|krl|transjakarta|tiket|traveloka|tiket\.com/i,
+  belanja: /superindo|hypermart|lottemart|ranch market|farmers|transmart|hero|indomaret|alfamart|alfamidi|lawson|familymart|circle k|supermarket|hypermarket|minimarket|mart\b|shopee|tokopedia|lazada|blibli|zalora|uniqlo|h&m|zara|miniso|mr\.?\s?diy|ikea|ace hardware|azko|mall/i,
+  tagihan: /pln|token|listrik|pdam|air|telkom|indihome|biznet|myrepublic|firstmedia|xl|telkomsel|indosat|tri|smartfren|by\.u|pulsa|paket data|bpjs|spotify|netflix|youtube|apple|icloud|google one|tagihan/i,
+  hiburan: /xxi|cinema|cgv|cinepolis|bioskop|tix|steam|playstation|psn|nintendo|valorant|mobile legends|game|karaoke|timezone|wisata/i,
+  kesehatan: /apotek|kimia farma|k24|century|guardian|watsons|halodoc|alodokter|rumah sakit|rs\s|klinik|dokter|lab|prodia|gym|fitness/i,
+  rumah: /kos|kontrakan|sewa rumah|furniture|perabot|tukang|bangunan|depo bangunan|mitra10/i,
+  pendidikan: /gramedia|periplus|buku|udemy|coursera|kampus|universitas|sekolah|spp|kursus|bootcamp/i,
+  gaji: /gaji|payroll|salary|thr|bonus|tunjangan/i,
+  freelance: /freelance|proyek|project|invoice|honor|fee/i,
+  investasi: /bibit|bareksa|stockbit|ajaib|pluang|reksadana|obligasi|sbn|dividen|saham/i,
+  hadiah: /hadiah|gift|angpao|kado|reward|cashback/i,
 };
 
 function extractMerchantHint(subject: string, body: string): string {
   const combined = `${subject}\n${body}`;
   const labeledMatch = combined.match(
-    /(?:Nama Merchant|Merchant|Penerima|Kepada|Tujuan|Keterangan|Berita|Lokasi)\s*[:\-]\s*([^\r\n]+)/i
+    /(?:Pembayaran Ke|Nama Merchant|Merchant|Penerima|Kepada|Tujuan|Keterangan|Berita|Lokasi Merchant|Lokasi)\s*[:\-]\s*([^\r\n]+)/i
   );
   if (labeledMatch?.[1]) {
     const cleaned = labeledMatch[1]
@@ -118,6 +121,32 @@ function extractMerchantHint(subject: string, body: string): string {
   );
 }
 
+function matchCategoryForEmail(
+  note: string,
+  combinedLower: string,
+  type: 'EXPENSE' | 'INCOME',
+  categories: Array<{ id: string; name: string; type: string }>
+): { id: string; name: string; type: string } | null {
+  const noteLower = note.toLowerCase();
+  const candidates = categories.filter((c) => c.type === type);
+
+  const matchAgainstText = (text: string) =>
+    candidates.find((c) => {
+      const catLower = c.name.toLowerCase();
+      if (catLower === 'lainnya') return false;
+      if (text.includes(catLower)) return true;
+      const regex = CATEGORY_KEYWORDS[catLower];
+      return regex ? regex.test(text) : false;
+    });
+
+  return (
+    matchAgainstText(noteLower) ??
+    matchAgainstText(combinedLower) ??
+    candidates.find((c) => c.name.toLowerCase() === 'lainnya') ??
+    null
+  );
+}
+
 function parseBankEmailLocally(
   subject: string,
   body: string,
@@ -137,14 +166,8 @@ function parseBankEmailLocally(
     wallets.find((w) => w.type === 'BANK') ??
     wallets[0];
 
-  const matchedCategory =
-    categories.find((c) => {
-      if (c.type !== type) return false;
-      const catLower = c.name.toLowerCase();
-      if (lower.includes(catLower)) return true;
-      const regex = CATEGORY_KEYWORDS[catLower];
-      return regex ? regex.test(lower) : false;
-    }) ?? null;
+  const note = extractMerchantHint(subject, body);
+  const matchedCategory = matchCategoryForEmail(note, lower, type, categories);
 
   return {
     is_transaction: amount > 0,
@@ -152,7 +175,7 @@ function parseBankEmailLocally(
     amount,
     wallet_id: matchedWallet?.id ?? null,
     category_id: matchedCategory?.id ?? null,
-    note: extractMerchantHint(subject, body),
+    note,
   };
 }
 
@@ -194,27 +217,54 @@ Deno.serve(async (req) => {
     }
 
     const lowerCombined = `${subject}\n${body}`.toLowerCase();
-    if (NON_TRANSACTION_KEYWORDS.some((kw) => lowerCombined.includes(kw))) {
+    const looksLikeSuccessTx =
+      /status\s*[:\-]\s*berhasil/i.test(lowerCombined) ||
+      lowerCombined.includes('internet transaction journal');
+    if (!looksLikeSuccessTx && NON_TRANSACTION_KEYWORDS.some((kw) => lowerCombined.includes(kw))) {
       return new Response(JSON.stringify({ ok: true, skipped: 'non-transaction' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    const { data: userRow, error: userErr } = await supabase
+    let resolvedUserId: string | null = null;
+    const { data: userRows } = await supabase
       .from('users')
       .select('id')
       .ilike('email', targetEmail)
-      .maybeSingle();
+      .order('updated_at', { ascending: false })
+      .limit(1);
 
-    if (userErr || !userRow) {
+    if (userRows && userRows.length > 0) {
+      resolvedUserId = userRows[0].id;
+    } else {
+      // Fallback: look up directly in Supabase Auth if public.users row wasn't synced yet
+      const { data: authList } = await supabase.auth.admin.listUsers({ page: 1, perPage: 200 });
+      const matchedAuthUser = authList?.users?.find(
+        (u) => u.email?.toLowerCase() === targetEmail.toLowerCase()
+      );
+      if (matchedAuthUser) {
+        resolvedUserId = matchedAuthUser.id;
+        await supabase.from('users').upsert(
+          {
+            id: matchedAuthUser.id,
+            email: matchedAuthUser.email ?? targetEmail,
+            display_name: targetEmail.split('@')[0],
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' }
+        );
+      }
+    }
+
+    if (!resolvedUserId) {
       return new Response(
         JSON.stringify({ error: `User with email ${targetEmail} not found` }),
         { status: 404, headers: { 'Content-Type': 'application/json' } }
       );
     }
 
-    const txId = await deterministicEmailTxId(userRow.id, messageId);
+    const txId = await deterministicEmailTxId(resolvedUserId, messageId);
     const { data: existingTx } = await supabase
       .from('transactions')
       .select('id')
@@ -229,8 +279,8 @@ Deno.serve(async (req) => {
     }
 
     const [{ data: userWallets }, { data: userCategories }] = await Promise.all([
-      supabase.from('wallets').select('id, name, type').eq('user_id', userRow.id),
-      supabase.from('categories').select('id, name, type').eq('user_id', userRow.id),
+      supabase.from('wallets').select('id, name, type').eq('user_id', resolvedUserId),
+      supabase.from('categories').select('id, name, type').eq('user_id', resolvedUserId),
     ]);
 
     const parsed = parseBankEmailLocally(
@@ -250,7 +300,7 @@ Deno.serve(async (req) => {
     const now = new Date().toISOString();
     const { error: insertErr } = await supabase.from('transactions').insert({
       id: txId,
-      user_id: userRow.id,
+      user_id: resolvedUserId,
       type: parsed.type,
       amount: parsed.amount,
       wallet_id: parsed.wallet_id,
@@ -278,7 +328,7 @@ Deno.serve(async (req) => {
       const { data: pushRows } = await supabase
         .from('user_push_tokens')
         .select('token')
-        .eq('user_id', userRow.id);
+        .eq('user_id', resolvedUserId);
 
       if (pushRows && pushRows.length > 0) {
         const walletName =
@@ -314,7 +364,7 @@ Deno.serve(async (req) => {
         const { data: links } = await supabase
           .from('telegram_links')
           .select('telegram_chat_id')
-          .eq('user_id', userRow.id);
+          .eq('user_id', resolvedUserId);
 
         if (links && links.length > 0) {
           const walletName =
