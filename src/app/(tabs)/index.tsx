@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { RefreshControl, ScrollView, TouchableOpacity, View } from 'react-native';
+import { Linking, RefreshControl, ScrollView, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -14,6 +14,7 @@ import {
   Trash2,
   UserCircle2,
   AlertTriangle,
+  Fuel,
 } from 'lucide-react-native';
 import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
@@ -175,6 +176,39 @@ export default function HomeScreen() {
     setConfirmDeleteOpen(false);
     setSelectedTx(null);
     toast.success('Transaksi dihapus', 'Saldo dompet telah dikembalikan.');
+  };
+
+  const selectedTxCategoryName = selectedTx?.category_id
+    ? categoryMap.get(selectedTx.category_id)?.name
+    : undefined;
+
+  const canSendToPaddock = React.useMemo(() => {
+    if (!selectedTx || selectedTx.type !== 'EXPENSE') return false;
+    const catLower = (selectedTxCategoryName ?? '').toLowerCase();
+    const noteLower = (selectedTx.note ?? '').toLowerCase();
+    return (
+      catLower === 'transport' ||
+      /spbu|pertamina|shell|bensin|bbm|pertamax|pertalite|vivo|bp\b|fuel/.test(
+        noteLower
+      )
+    );
+  }, [selectedTx, selectedTxCategoryName]);
+
+  const handleOpenInPaddock = async () => {
+    if (!selectedTx) return;
+    const dateKey = toISODateKey(selectedTx.date);
+    const url =
+      `paddock://fuel/add?totalCost=${encodeURIComponent(String(Math.round(selectedTx.amount)))}` +
+      `&fillDate=${encodeURIComponent(dateKey)}` +
+      `&notes=${encodeURIComponent(selectedTx.note || 'Isi BBM')}`;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      toast.info(
+        'Paddock tidak ditemukan',
+        'Pastikan aplikasi Paddock sudah terpasang di perangkat ini.'
+      );
+    }
   };
 
   return (
@@ -531,6 +565,17 @@ export default function HomeScreen() {
                 </View>
               ) : null}
             </View>
+
+            {canSendToPaddock ? (
+              <Button variant="secondary" onPress={handleOpenInPaddock}>
+                <View className="flex-row items-center gap-2">
+                  <Fuel size={15} color={THEME.foreground} />
+                  <Text className="text-sm font-semibold text-foreground">
+                    Catat BBM ke Paddock
+                  </Text>
+                </View>
+              </Button>
+            ) : null}
 
             {confirmDeleteOpen ? (
               <View className="rounded-xl border border-expense/35 bg-expense/10 p-4">
