@@ -215,9 +215,97 @@ Pesan: "${message}"`;
   }
 }
 
+function expandCompactUuid(hex32: string): string | null {
+  if (!/^[0-9a-f]{32}$/i.test(hex32)) return null;
+  const h = hex32.toLowerCase();
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+async function answerCallbackQuery(callbackQueryId: string, text: string) {
+  if (!TELEGRAM_BOT_TOKEN) return;
+  await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ callback_query_id: callbackQueryId, text }),
+  });
+}
+
 Deno.serve(async (req) => {
   try {
     const update = await req.json();
+
+    // 0. Handle inline category button tap: c:<32hexTxId>:<8hexCatPrefix>
+    const cb = update?.callback_query;
+    if (cb?.id && cb?.data && typeof cb.data === 'string' && cb.data.startsWith('c:')) {
+      const cbChatId: number | undefined = cb.message?.chat?.id;
+      const cbMsgId: number | undefined = cb.message?.message_id;
+      const [, compactTxId, catPrefix] = cb.data.split(':');
+      const txId = compactTxId ? expandCompactUuid(compactTxId) : null;
+
+      if (!cbChatId || !txId || !catPrefix) {
+        await answerCallbackQuery(cb.id, 'Data tombol tidak valid.');
+        return new Response('ok', { status: 200 });
+      }
+
+      const { data: link } = await supabase
+        .from('telegram_links')
+        .select('user_id')
+        .eq('telegram_chat_id', cbChatId)
+        .maybeSingle();
+
+      if (!link) {
+        await answerCallbackQuery(cb.id, 'Akun Telegram belum tertaut.');
+        return new Response('ok', { status: 200 });
+      }
+
+      const { data: userCategories } = await supabase
+        .from('categories')
+        .select('id, name')
+        .eq('user_id', link.user_id);
+
+      const matchedCat = (userCategories ?? []).find((c) =>
+        c.id.toLowerCase().startsWith(catPrefix.toLowerCase())
+      );
+
+      if (!matchedCat) {
+        await answerCallbackQuery(cb.id, 'Kategori tidak ditemukan.');
+        return new Response('ok', { status: 200 });
+      }
+
+      const now = new Date().toISOString();
+      const { error: updErr } = await supabase
+        .from('transactions')
+        .update({ category_id: matchedCat.id, updated_at: now })
+        .eq('id', txId)
+        .eq('user_id', link.user_id);
+
+      if (updErr) {
+        await answerCallbackQuery(cb.id, 'Gagal mengubah kategori.');
+        return new Response('ok', { status: 200 });
+      }
+
+      await answerCallbackQuery(cb.id, `Kategori diubah ke ${matchedCat.name}`);
+
+      if (cbMsgId && cb.message?.text) {
+        const updatedText = cb.message.text.match(/^Kategori:/m)
+          ? cb.message.text.replace(/^Kategori:.*$/m, `Kategori: ${matchedCat.name}`)
+          : `${cb.message.text}\nKategori: ${matchedCat.name}`;
+
+        await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageText`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: cbChatId,
+            message_id: cbMsgId,
+            text: updatedText,
+            ...(cb.message.reply_markup ? { reply_markup: cb.message.reply_markup } : {}),
+          }),
+        });
+      }
+
+      return new Response('ok', { status: 200 });
+    }
+
     const msg = update?.message;
     const chatId: number | undefined = msg?.chat?.id;
     const messageId: number | undefined = msg?.message_id;

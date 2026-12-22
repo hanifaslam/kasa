@@ -761,9 +761,14 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
 
   if (remoteTx) {
     const localTxRows = await db
-      .select({ id: transactions.id, is_synced: transactions.is_synced })
+      .select({
+        id: transactions.id,
+        is_synced: transactions.is_synced,
+        updated_at: transactions.updated_at,
+        category_id: transactions.category_id,
+      })
       .from(transactions);
-    const localTxIds = new Set(localTxRows.map((r) => r.id));
+    const localTxMap = new Map(localTxRows.map((r) => [r.id, r]));
     const remoteTxIds = new Set(remoteTx.map((r) => r.id));
 
     // Remove local synced transactions that were deleted on another device
@@ -780,7 +785,27 @@ export async function syncWithCloud(userId: string): Promise<SyncReport> {
       (await db.select({ id: wallets.id }).from(wallets)).map((r) => r.id)
     );
     for (const row of remoteTx) {
-      if (localTxIds.has(row.id)) continue;
+      const localTx = localTxMap.get(row.id);
+      if (localTx) {
+        // Pull category updates made remotely (e.g. via Telegram inline button or another device)
+        const remoteUpdatedMs = toTimestampMs(row.updated_at);
+        const localUpdatedMs = toTimestampMs(localTx.updated_at);
+        if (
+          localTx.is_synced === 1 &&
+          remoteUpdatedMs > localUpdatedMs &&
+          (row.category_id ?? null) !== (localTx.category_id ?? null)
+        ) {
+          await db
+            .update(transactions)
+            .set({
+              category_id: row.category_id ?? null,
+              updated_at: row.updated_at ?? localTx.updated_at,
+              is_synced: 1,
+            })
+            .where(eq(transactions.id, row.id));
+        }
+        continue;
+      }
       if (!knownWalletIds.has(row.wallet_id)) continue;
 
       const amount = Number(row.amount) || 0;

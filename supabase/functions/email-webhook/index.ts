@@ -80,7 +80,7 @@ function extractBankAmount(text: string): number {
 }
 
 const CATEGORY_KEYWORDS: Record<string, RegExp> = {
-  makan: /makan|resto|restaurant|warung|warteg|cafe|bistro|bakmi|ayam|mie|gacoan|sate|soto|bakso|padang|hokben|solaria|kfc|mcd|mcdonald|burger|pizza|richese|yoshinoya|marugame|sushi|ramen|gofood|grabfood|shopeefood|catering|kuliner/i,
+  makan: /makan|resto|restaurant|warung|warteg|cafe|bakmi|ayam|mie|gacoan|sate|soto|bakso|padang|hokben|solaria|kfc|mcd|mcdonald|burger|pizza|richese|yoshinoya|marugame|sushi|ramen|gofood|grabfood|shopeefood|catering|kuliner|sambel|sambal|pecel|geprek|penyet|nasi|bebek|seblak|kebab|dimsum|martabak|warmindo|warkop|angkringan|bubur|lontong|rendang/i,
   'kopi & jajan': /kopi|coffee|kenangan|fore|starbucks|janji jiwa|tuku|point coffee|tomoro|chatime|mixue|haus|boba|tea|teh|jajan|snack|bakery|roti|breadtalk|mako|holland|kue|gelato|ice cream/i,
   transport: /gojek|grab|maxim|indrive|bluebird|taxi|bensin|pertamina|mypertamina|shell|bp |vivo|spbu|parkir|tol|etoll|flazz|kai|whoosh|mrt|lrt|krl|transjakarta|tiket|traveloka|tiket\.com/i,
   belanja: /superindo|hypermart|lottemart|ranch market|farmers|transmart|hero|indomaret|alfamart|alfamidi|lawson|familymart|circle k|supermarket|hypermarket|minimarket|mart\b|shopee|tokopedia|lazada|blibli|zalora|uniqlo|h&m|zara|miniso|mr\.?\s?diy|ikea|ace hardware|azko|mall/i,
@@ -290,6 +290,33 @@ Deno.serve(async (req) => {
       userCategories ?? []
     );
 
+    // Auto-learn: if regex fell back to "Lainnya" (or null), reuse category from past transactions with same merchant
+    const lainnyaCat = (userCategories ?? []).find(
+      (c) => c.type === parsed.type && c.name.toLowerCase() === 'lainnya'
+    );
+    if (!parsed.category_id || parsed.category_id === lainnyaCat?.id) {
+      const { data: pastRows } = await supabase
+        .from('transactions')
+        .select('category_id')
+        .eq('user_id', resolvedUserId)
+        .eq('type', parsed.type)
+        .ilike('note', parsed.note)
+        .not('category_id', 'is', null)
+        .order('updated_at', { ascending: false })
+        .limit(5);
+
+      const learnedCatId = pastRows?.find(
+        (r) =>
+          r.category_id &&
+          r.category_id !== lainnyaCat?.id &&
+          (userCategories ?? []).some((c) => c.id === r.category_id)
+      )?.category_id;
+
+      if (learnedCatId) {
+        parsed.category_id = learnedCatId;
+      }
+    }
+
     if (!parsed.is_transaction || parsed.amount <= 0 || !parsed.wallet_id) {
       return new Response(
         JSON.stringify({ ok: true, skipped: 'no-amount-or-wallet' }),
@@ -379,6 +406,20 @@ Deno.serve(async (req) => {
             `Dompet: ${walletName}` +
             (categoryName ? `\nKategori: ${categoryName}` : '');
 
+          const quickCats = (userCategories ?? [])
+            .filter((c) => c.type === parsed.type && c.name.toLowerCase() !== 'lainnya')
+            .slice(0, 6);
+          const compactTxId = txId.replace(/-/g, '');
+          const inlineKeyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+          for (let i = 0; i < quickCats.length; i += 3) {
+            inlineKeyboard.push(
+              quickCats.slice(i, i + 3).map((c) => ({
+                text: c.name,
+                callback_data: `c:${compactTxId}:${c.id.slice(0, 8)}`,
+              }))
+            );
+          }
+
           await Promise.all(
             links.map((l) =>
               fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -389,6 +430,9 @@ Deno.serve(async (req) => {
                   chat_id: l.telegram_chat_id,
                   text: msgText,
                   parse_mode: 'Markdown',
+                  ...(inlineKeyboard.length > 0
+                    ? { reply_markup: { inline_keyboard: inlineKeyboard } }
+                    : {}),
                 }),
               })
             )

@@ -65,6 +65,7 @@ interface FinanceState {
 
   // Transactions
   addTransaction: (input: CreateTransactionInput) => Promise<Transaction>;
+  updateTransactionCategory: (id: string, categoryId: string | null) => Promise<void>;
   deleteTransaction: (id: string) => Promise<void>;
 
   // Wallets
@@ -264,6 +265,31 @@ export const useFinanceStore = create<FinanceState>((set, get) => ({
 
     scheduleBackgroundSync();
     return record;
+  },
+
+  updateTransactionCategory: async (id, categoryId) => {
+    const existing = get().transactions.find((t) => t.id === id);
+    if (!existing || existing.category_id === categoryId) return;
+
+    const now = new Date().toISOString();
+    await db
+      .update(transactions)
+      .set({
+        category_id: categoryId,
+        updated_at: now,
+        is_synced: 0,
+      })
+      .where(eq(transactions.id, id));
+
+    set((state) => ({
+      transactions: state.transactions.map((t) =>
+        t.id === id
+          ? { ...t, category_id: categoryId, updated_at: now, is_synced: 0 }
+          : t
+      ),
+    }));
+
+    scheduleBackgroundSync();
   },
 
   deleteTransaction: async (id) => {

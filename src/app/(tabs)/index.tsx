@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Linking, RefreshControl, ScrollView, TouchableOpacity, View } from 'react-native';
+import { Linking, Pressable, RefreshControl, ScrollView, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Fuel,
   CheckCircle2,
+  Pencil,
 } from 'lucide-react-native';
 import { useFinanceStore } from '@/stores/useFinanceStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
@@ -79,6 +80,9 @@ export default function HomeScreen() {
   const wallets = useFinanceStore((s) => s.wallets);
   const categories = useFinanceStore((s) => s.categories);
   const transactions = useFinanceStore((s) => s.transactions);
+  const updateTransactionCategory = useFinanceStore(
+    (s) => s.updateTransactionCategory
+  );
   const deleteTransaction = useFinanceStore((s) => s.deleteTransaction);
   const hydrate = useFinanceStore((s) => s.hydrate);
 
@@ -97,6 +101,7 @@ export default function HomeScreen() {
 
   const [selectedTx, setSelectedTx] = React.useState<Transaction | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
+  const [editingCategory, setEditingCategory] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
 
   const handlePullRefresh = async () => {
@@ -170,12 +175,23 @@ export default function HomeScreen() {
 
   const handleCloseTxSheet = () => {
     setConfirmDeleteOpen(false);
+    setEditingCategory(false);
     setSelectedTx(null);
   };
 
   const handleSelectTx = (tx: Transaction) => {
     setConfirmDeleteOpen(false);
+    setEditingCategory(false);
     setSelectedTx(tx);
+  };
+
+  const handleChangeTxCategory = async (categoryId: string) => {
+    if (!selectedTx) return;
+    await updateTransactionCategory(selectedTx.id, categoryId);
+    setSelectedTx({ ...selectedTx, category_id: categoryId });
+    setEditingCategory(false);
+    const catName = categoryMap.get(categoryId)?.name ?? 'Kategori';
+    toast.success('Kategori diperbarui', `Diubah ke ${catName}`);
   };
 
   const handleConfirmDelete = async () => {
@@ -555,13 +571,52 @@ export default function HomeScreen() {
                 </Text>
               </View>
               {selectedTx.type !== 'TRANSFER' ? (
-                <View className="flex-row justify-between">
-                  <Text className="text-xs text-muted-foreground">Kategori</Text>
-                  <Text className="text-xs font-medium text-foreground">
-                    {selectedTx.category_id
-                      ? (categoryMap.get(selectedTx.category_id)?.name ?? '-')
-                      : 'Lainnya'}
-                  </Text>
+                <View>
+                  <View className="flex-row items-center justify-between">
+                    <Text className="text-xs text-muted-foreground">Kategori</Text>
+                    <Pressable
+                      onPress={() => setEditingCategory((v) => !v)}
+                      hitSlop={8}
+                      className="flex-row items-center gap-1.5"
+                    >
+                      <Text className="text-xs font-medium text-foreground">
+                        {selectedTx.category_id
+                          ? (categoryMap.get(selectedTx.category_id)?.name ?? '-')
+                          : 'Lainnya'}
+                      </Text>
+                      <Pencil size={11} color={THEME.mutedForeground} />
+                    </Pressable>
+                  </View>
+                  {editingCategory ? (
+                    <View className="mt-2.5 flex-row flex-wrap gap-1.5">
+                      {categories
+                        .filter((c) => c.type === selectedTx.type)
+                        .map((c) => {
+                          const active = selectedTx.category_id === c.id;
+                          return (
+                            <Pressable
+                              key={c.id}
+                              onPress={() => handleChangeTxCategory(c.id)}
+                              className={`rounded-full border px-2.5 py-1 ${
+                                active
+                                  ? 'border-primary bg-primary'
+                                  : 'border-border bg-secondary/70'
+                              }`}
+                            >
+                              <Text
+                                className={`text-[11px] font-medium ${
+                                  active
+                                    ? 'text-primary-foreground'
+                                    : 'text-foreground'
+                                }`}
+                              >
+                                {c.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
               <View className="flex-row justify-between">
